@@ -8,8 +8,8 @@ import in.syncgate.api.common.Uuid7;
 import in.syncgate.api.domain.Enums.ExceptionKind;
 import in.syncgate.api.domain.Enums.ManualReason;
 import in.syncgate.api.domain.Wire;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -74,46 +74,69 @@ public class ExceptionService {
                 .query((rs, i) -> map(rs)).optional().orElseThrow(() -> ApiException.notFound("Exception"));
     }
 
+    static final Duration MAX_SHIFT_PAIRING = Duration.ofHours(16);
+
+    private volatile Instant lastScanNow;
+    private volatile Instant lastScanCutoff;
+
     /**
-     * An IN on an earlier day with no OUT that day becomes a "missing OUT"
-     * exception (FR-SHF-06), once per IN event. Today is excluded: the worker
-     * may still be on shift.
+     * An IN older than {@link #MAX_SHIFT_PAIRING} with no OUT (or later IN)
+     * inside that window becomes a "missing OUT" exception (FR-SHF-06), once
+     * per IN event. A watermark keeps scans proportional to new check-ins
+     * instead of scanning all history, and the unique index on (event_id, kind)
+     * prevents duplicates under concurrent runs.
      */
     @Scheduled(fixedDelayString = "PT15M", initialDelayString = "PT1M")
     @Transactional
     public void detectMissingOut() {
-        LocalDate today = clock.today();
-        Instant startOfToday = today.atStartOfDay(clock.zone()).toInstant();
-        var lastIns = jdbc.sql("""
-                SELECT e.id, e.worker_id, e.at FROM attendance_events e
-                WHERE e.direction = 'checkIn' AND e.at < :today
-                  AND NOT EXISTS (SELECT 1 FROM exceptions x WHERE x.event_id = e.id AND x.kind = 'missingOut')""")
-                .param("today", Db.ts(startOfToday))
-                .query((rs, i) -> new Object[] {Db.uuid(rs, "id"), Db.uuid(rs, "worker_id"), Db.instant(rs, "at")})
-                .list();
-        for (Object[] row : lastIns) {
+        Instant now = clock.now();
+        Instant cutoff = now.minus(MAX_SHIFT_PAIRING);
+        Instant previousNow = lastScanNow;
+        Instant previousCutoff = lastScanCutoff;
+        // Reset watermark if the clock moved backwards (e.g. in tests).
+        Instant since = (previousNow != null && !now.isBefore(previousNow) && previousCutoff != null)
+                ? previousCutoff.minus(Duration.ofMinutes(5))
+                : null;
+        var sql = since == null
+                ? """
+                        SELECT e.id, e.worker_id, e.at FROM attendance_events e
+                        WHERE e.direction = 'checkIn' AND e.at < :cutoff
+                          AND NOT EXISTS (SELECT 1 FROM exceptions x WHERE x.event_id = e.id AND x.kind = 'missingOut')
+                        ORDER BY e.at"""
+                : """
+                        SELECT e.id, e.worker_id, e.at FROM attendance_events e
+                        WHERE e.direction = 'checkIn' AND e.at >= :since AND e.at < :cutoff
+                          AND NOT EXISTS (SELECT 1 FROM exceptions x WHERE x.event_id = e.id AND x.kind = 'missingOut')
+                        ORDER BY e.at""";
+        var spec = jdbc.sql(sql).param("cutoff", Db.ts(cutoff));
+        if (since != null) {
+            spec = spec.param("since", Db.ts(since));
+        }
+        var openIns = spec.query((rs, i) -> new Object[] {
+            Db.uuid(rs, "id"), Db.uuid(rs, "worker_id"), Db.instant(rs, "at")}).list();
+        for (Object[] row : openIns) {
             UUID eventId = (UUID) row[0];
             UUID workerId = (UUID) row[1];
             Instant inAt = (Instant) row[2];
-            LocalDate day = inAt.atZone(clock.zone()).toLocalDate();
-            Instant from = day.atStartOfDay(clock.zone()).toInstant();
-            Instant to = day.plusDays(1).atStartOfDay(clock.zone()).toInstant();
-            boolean hasOut = jdbc.sql("""
-                    SELECT COUNT(*) FROM attendance_events WHERE worker_id = :w AND direction = 'checkOut'
-                      AND at > :inAt AND at < :to""")
-                    .param("w", workerId).param("inAt", Db.ts(inAt)).param("to", Db.ts(to))
+            Instant windowEnd = inAt.plus(MAX_SHIFT_PAIRING);
+            boolean closed = jdbc.sql("""
+                    SELECT COUNT(*) FROM attendance_events
+                    WHERE worker_id = :w AND at > :inAt AND at <= :end""")
+                    .param("w", workerId).param("inAt", Db.ts(inAt)).param("end", Db.ts(windowEnd))
                     .query(Integer.class).single() > 0;
-            boolean laterIn = jdbc.sql("""
-                    SELECT COUNT(*) FROM attendance_events WHERE worker_id = :w AND direction = 'checkIn'
-                      AND at > :inAt AND at < :to""")
-                    .param("w", workerId).param("inAt", Db.ts(inAt)).param("to", Db.ts(to))
-                    .query(Integer.class).single() > 0;
-            if (hasOut || laterIn || from.isAfter(inAt)) {
+            if (closed) {
                 continue;
             }
-            add(new ExceptionRecord(Uuid7.next(), ExceptionKind.MISSING_OUT, clock.now(), workerId, false, eventId,
-                    null, null, inAt, null, null));
+            jdbc.sql("""
+                    INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
+                    VALUES (:id, 'missingOut', :at, :w, FALSE, :ev, :inAt)
+                    ON CONFLICT (event_id, kind) DO NOTHING""")
+                    .param("id", Uuid7.next()).param("at", Db.ts(now))
+                    .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
+                    .update();
         }
+        lastScanNow = now;
+        lastScanCutoff = cutoff;
     }
 
     private static ExceptionRecord map(java.sql.ResultSet rs) throws java.sql.SQLException {

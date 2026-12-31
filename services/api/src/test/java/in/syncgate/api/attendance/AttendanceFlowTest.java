@@ -92,20 +92,39 @@ class AttendanceFlowTest extends ApiTest {
 
     @Test
     void manualEntryNeedsAReasonIsCappedAndCreatesAnException() throws Exception {
-        String manual = "{\"workerId\":\"" + workerId + "\",\"reason\":\"notRecognised\",\"markedBy\":\"G-02\"}";
+        String manual = "{\"workerId\":\"" + workerId + "\",\"reason\":\"notRecognised\",\"markedBy\":\"Owner\"}";
         postJson("/api/v1/attendance/manual-marks", device, "{\"workerId\":\"" + workerId + "\"}")
                 .andExpect(status().isBadRequest());
         postJson("/api/v1/attendance/manual-marks", device,
                 "{\"workerId\":\"" + workerId + "\",\"reason\":\"because\"}").andExpect(status().isBadRequest());
         for (int i = 0; i < 3; i++) {
             postJson("/api/v1/attendance/manual-marks", device, manual).andExpect(status().isCreated())
-                    .andExpect(jsonPath("$.method").value("manual")).andExpect(jsonPath("$.markedBy").value("G-02"));
+                    .andExpect(jsonPath("$.method").value("manual"))
+                    .andExpect(jsonPath("$.markedBy").value("Gate device"));
+            if (i == 0) {
+                // Cooldown applies to manual marks too.
+                postJson("/api/v1/attendance/manual-marks", device, manual).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("ALREADY_MARKED"));
+            }
             clock.advance(Duration.ofMinutes(5));
         }
         postJson("/api/v1/attendance/manual-marks", device, manual).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("MANUAL_LIMIT_REACHED"));
         getJson("/api/v1/exceptions", owner).andExpect(jsonPath("$", hasSize(3)))
-                .andExpect(jsonPath("$[0].kind").value("manual")).andExpect(jsonPath("$[0].actor").value("G-02"));
+                .andExpect(jsonPath("$[0].kind").value("manual"))
+                .andExpect(jsonPath("$[0].actor").value("Gate device"));
+    }
+
+    @Test
+    void nightShiftPairsOutAcrossMidnightWithoutMissingOut() throws Exception {
+        clock.set("2026-10-24T22:00:00+05:30");
+        postJson("/api/v1/attendance/face-marks", device, face()).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.direction").value("checkIn"));
+        clock.set("2026-10-25T06:00:00+05:30");
+        postJson("/api/v1/attendance/face-marks", device, face()).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.direction").value("checkOut"));
+        clock.set("2026-10-25T18:00:00+05:30");
+        getJson("/api/v1/exceptions", owner).andExpect(jsonPath("$", hasSize(0)));
     }
 
     @Test

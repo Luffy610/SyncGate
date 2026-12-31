@@ -78,7 +78,7 @@ public class ReportService {
         int lastCounted = lastCountedDay(month);
         List<MusterRow> rows = new ArrayList<>();
 
-        for (Worker worker : filtered(filter)) {
+        for (Worker worker : filtered(filter, byWorker.keySet())) {
             ShiftService.Shift shift = shiftById.get(worker.shiftId());
             DayOfWeek weeklyOff = DayOfWeek.of(shift == null ? 7 : shift.weeklyOff());
             double shiftHours = shift == null ? 8 : shiftHours(shift);
@@ -95,16 +95,14 @@ public class ReportService {
                     days.add("");
                     continue;
                 }
-                if (day.getDayOfWeek() == weeklyOff) {
-                    days.add("WO");
-                    continue;
-                }
                 List<Event> dayEvents = perDay.getOrDefault(day, List.of()).stream()
                         .sorted(Comparator.comparing(Event::at)).toList();
                 Event firstIn = dayEvents.stream().filter(e -> e.direction() == Direction.CHECK_IN).findFirst()
                         .orElse(null);
                 if (firstIn == null) {
-                    if (day.equals(clock.today())) {
+                    if (day.getDayOfWeek() == weeklyOff) {
+                        days.add("WO");
+                    } else if (day.equals(clock.today())) {
                         days.add(""); // today is not over: not absent yet
                     } else {
                         absent++;
@@ -140,7 +138,7 @@ public class ReportService {
                 .map(ExceptionService.ExceptionRecord::workerId).collect(Collectors.toSet());
         Map<UUID, List<Event>> byWorker = events.stream().collect(Collectors.groupingBy(Event::workerId));
         List<DailyRow> rows = new ArrayList<>();
-        for (Worker worker : filtered(new Filter(YearMonth.from(day), null, null, null))) {
+        for (Worker worker : filtered(new Filter(YearMonth.from(day), null, null, null), byWorker.keySet())) {
             List<Event> mine = byWorker.getOrDefault(worker.id(), List.of());
             Event firstIn = mine.stream().filter(e -> e.direction() == Direction.CHECK_IN)
                     .min(Comparator.comparing(Event::at)).orElse(null);
@@ -163,20 +161,29 @@ public class ReportService {
         return rows;
     }
 
-    /** Non-weekly-off days that have happened so far (Sunday off). */
+    /** Non-weekly-off days that have happened so far, using the shift's weekly off day. */
     public int workingDays(YearMonth month) {
+        return workingDays(month, null);
+    }
+
+    public int workingDays(YearMonth month, UUID shiftId) {
+        DayOfWeek off = shifts.all().stream()
+                .filter(s -> shiftId == null || s.id().equals(shiftId))
+                .findFirst()
+                .map(s -> DayOfWeek.of(s.weeklyOff()))
+                .orElse(DayOfWeek.SUNDAY);
         int count = 0;
         for (int d = 1; d <= lastCountedDay(month); d++) {
-            if (month.atDay(d).getDayOfWeek() != DayOfWeek.SUNDAY) {
+            if (month.atDay(d).getDayOfWeek() != off) {
                 count++;
             }
         }
         return count;
     }
 
-    private List<Worker> filtered(Filter f) {
-        return workers.all().stream()
-                .filter(w -> w.active() && w.faceStatus() == FaceStatus.ENROLLED)
+    private List<Worker> filtered(Filter f, Set<UUID> withEvents) {
+        return workers.allIncludingErased().stream()
+                .filter(w -> withEvents.contains(w.id()) || (w.active() && w.faceStatus() == FaceStatus.ENROLLED))
                 .filter(w -> f.department() == null || w.department().equals(f.department()))
                 .filter(w -> f.shiftId() == null || w.shiftId().equals(f.shiftId()))
                 .filter(w -> f.contractor() == null || f.contractor().equals(w.contractor()))

@@ -21,3 +21,5 @@ syncgate:
       - http://localhost:5000
   licence:
     mock: true
+  recognition:
+    mode: mock
