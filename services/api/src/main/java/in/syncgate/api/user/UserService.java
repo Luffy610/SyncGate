@@ -7,6 +7,7 @@ import in.syncgate.api.common.Db;
 import in.syncgate.api.common.Uuid7;
 import in.syncgate.api.domain.Role;
 import in.syncgate.api.domain.Wire;
+import in.syncgate.api.security.JwtService;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -51,15 +52,17 @@ public class UserService {
     private final PasswordEncoder encoder;
     private final AppClock clock;
     private final AuditService audit;
+    private final JwtService jwt;
     private final SecureRandom random = new SecureRandom();
     private final String dummyHash;
     private volatile boolean ownerExists;
 
-    public UserService(JdbcClient jdbc, PasswordEncoder encoder, AppClock clock, AuditService audit) {
+    public UserService(JdbcClient jdbc, PasswordEncoder encoder, AppClock clock, AuditService audit, JwtService jwt) {
         this.jdbc = jdbc;
         this.encoder = encoder;
         this.clock = clock;
         this.audit = audit;
+        this.jwt = jwt;
         this.dummyHash = encoder.encode("000000");
     }
 
@@ -163,6 +166,7 @@ public class UserService {
                     .param("r", encoder.encode(normalise(nextRecovery)))
                     .param("id", id)
                     .update();
+            jwt.revokeAllForUser(id);
             audit.record("Owner", "owner.pin_reset", "recovery code rotated");
             return new PinResult.Ok(new AppUser(id, "Owner", Role.OWNER), nextRecovery);
         }
@@ -184,6 +188,7 @@ public class UserService {
         if (changed == 0) {
             throw ApiException.notFound("User");
         }
+        jwt.revokeAllForUser(userId);
         audit.record(actor, "user.pin_changed", userId.toString());
     }
 

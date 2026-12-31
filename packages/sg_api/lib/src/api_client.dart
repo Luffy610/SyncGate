@@ -67,6 +67,16 @@ Failure failureOf(ApiError e) {
       return const NotFound();
     case 'INVALID_CORRECTION':
       return const InvalidCorrection();
+    case 'SESSION_ENDED':
+      return const SessionEnded();
+    case 'BAD_PASSPHRASE':
+      return const BadPassphrase();
+    case 'BACKUP_CORRUPT':
+      return const BackupCorrupt();
+    case 'BACKUP_TAMPERED':
+      return const BackupTampered();
+    case 'NOT_EMPTY':
+      return const InstallNotEmpty();
     default:
       return Unexpected(e.message);
   }

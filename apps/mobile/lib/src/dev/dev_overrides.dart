@@ -82,7 +82,9 @@ class DevEnvironment {
       useAndroidPlatform ? const SharePlusShareService() : share,
     ),
     biometricProvider.overrideWithValue(
-      useAndroidPlatform ? LocalAuthBiometricService() : biometric,
+      api != null
+          ? const _NoBiometricInApiMode()
+          : (useAndroidPlatform ? LocalAuthBiometricService() : biometric),
     ),
     qrScanProvider.overrideWithValue(qr),
     filePickProvider.overrideWithValue(
@@ -146,3 +148,15 @@ List<Override> devApiOverrides(
   api: api,
   useAndroidPlatform: useAndroidPlatform,
 ).overrides();
+
+/// Hides OS biometric unlock when backed by the API, because local biometric
+/// success does not issue a server-side admin JWT.
+class _NoBiometricInApiMode implements BiometricService {
+  const new();
+
+  @override
+  Future<BiometricKind> availableKind() async => BiometricKind.none;
+
+  @override
+  Future<bool> authenticate({required String reason}) async => false;
+}
