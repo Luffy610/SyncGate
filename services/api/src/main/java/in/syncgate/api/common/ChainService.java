@@ -33,7 +33,7 @@ public class ChainService {
         try (var conn = dataSource.getConnection()) {
             pg = conn.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres");
         } catch (java.sql.SQLException e) {
-            pg = false;
+            throw new IllegalStateException("Could not determine database product name", e);
         }
         this.postgres = pg;
     }
