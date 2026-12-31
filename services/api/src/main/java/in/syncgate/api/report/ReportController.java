@@ -76,8 +76,10 @@ public class ReportController {
 
     @GetMapping("/reports/working-days")
     @PreAuthorize("@caps.can('REPORTS_AND_EXPORTS')")
-    public Map<String, Integer> workingDays(@RequestParam String month) {
-        return Map.of("days", reports.workingDays(parseMonth(month)));
+    public Map<String, Integer> workingDays(@RequestParam String month,
+            @RequestParam(required = false) String shiftId) {
+        UUID shift = shiftId == null || shiftId.isBlank() ? null : Db.parseId(shiftId);
+        return Map.of("days", reports.workingDays(parseMonth(month), shift));
     }
 
     /** Returns the file itself. Row count and checksum travel in headers. */
