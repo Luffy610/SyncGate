@@ -15,8 +15,9 @@ class TimeAndErrorsTest extends ApiTest {
 
     @Test
     void serverTimeIsTheDemoClockAndNeedsATokenOnceSetUp() throws Exception {
-        // During first-run setup the app has no credentials yet.
-        getJson("/api/v1/time", null).andExpect(status().isOk())
+        // Anonymous callers are rejected even during setup; provisioned devices succeed.
+        getJson("/api/v1/time", null).andExpect(status().isUnauthorized());
+        getJson("/api/v1/time", deviceToken()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.now").value("2026-10-24T00:22:00Z"));
         createOwner("123456");
         getJson("/api/v1/time", null).andExpect(status().isUnauthorized());
