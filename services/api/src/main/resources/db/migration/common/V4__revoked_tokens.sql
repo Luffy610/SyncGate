@@ -5,3 +5,7 @@ CREATE TABLE revoked_tokens (
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 CREATE INDEX ix_revoked_expires ON revoked_tokens (expires_at);
+
+-- Monotonic version per user; bumping it on PIN change/reset invalidates all
+-- previously issued tokens for that user, even across API restarts.
+ALTER TABLE users ADD COLUMN token_version BIGINT NOT NULL DEFAULT 0;

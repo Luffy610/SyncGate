@@ -32,7 +32,7 @@ class ApiAttendanceRepository implements AttendanceRepository {
       return existing;
     }
     while (_days.length >= _maxCachedDays) {
-      _days.remove(_days.keys.first);
+      _days.remove(_days.keys.first)?.dispose();
     }
     final refreshable = Refreshable<List<AttendanceEvent>>(
       () async => [
@@ -191,14 +191,20 @@ class ApiAuditLog implements AuditLog {
         }
       }, interval: const Duration(seconds: 30));
 
+  static const _clientOnlyActions = {'worker.enrolled.duplicateOverride'};
+
   static const _serverOwnedPrefixes = [
     'attendance.',
     'exception.',
     'export.',
+    'report.exported',
     'backup.',
     'worker.',
     'consent.',
     'user.pin_changed',
+    'user.pinChanged',
+    'shift.saved',
+    'tally.mapped',
     'licence.',
     'settings.changed',
     'owner.',
@@ -209,7 +215,8 @@ class ApiAuditLog implements AuditLog {
 
   @override
   Future<void> append(AuditEntry entry) async {
-    if (_serverOwnedPrefixes.any(entry.action.startsWith)) {
+    if (!_clientOnlyActions.contains(entry.action) &&
+        _serverOwnedPrefixes.any(entry.action.startsWith)) {
       unawaited(_entries.refresh());
       return;
     }

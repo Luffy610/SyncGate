@@ -90,7 +90,7 @@ class BackupFlowTest extends ApiTest {
 
         wipeDatabase(); // a new phone: nothing there
         String setupDevice = deviceToken();
-        // Choosing a language before restore writes an audit row, which must not block restore.
+        // Choosing a language before owner creation does not write an audit row and must not block restore.
         String settingsJson = getJson("/api/v1/settings", setupDevice).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         putJson("/api/v1/settings", setupDevice, settingsJson.replace("\"language\":\"en\"", "\"language\":\"hi\""))

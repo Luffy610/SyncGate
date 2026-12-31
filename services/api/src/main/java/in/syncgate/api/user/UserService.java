@@ -160,13 +160,15 @@ public class UserService {
         }
         if (r[1] != null && encoder.matches(normalise(recoveryCode), (String) r[1])) {
             String nextRecovery = newRecoveryCode();
-            jdbc.sql("UPDATE users SET pin_hash = :p, recovery_hash = :r, failed_attempts = 0, locked_until = NULL "
-                            + "WHERE id = :id")
+            jdbc.sql("UPDATE users SET pin_hash = :p, recovery_hash = :r, failed_attempts = 0, locked_until = NULL, "
+                            + "token_version = token_version + 1 WHERE id = :id")
                     .param("p", encoder.encode(newPin))
                     .param("r", encoder.encode(normalise(nextRecovery)))
                     .param("id", id)
                     .update();
-            jwt.revokeAllForUser(id);
+            long nextVersion = jdbc.sql("SELECT token_version FROM users WHERE id = :id")
+                    .param("id", id).query(Long.class).single();
+            jwt.recordTokenVersion(id, nextVersion);
             audit.record("Owner", "owner.pin_reset", "recovery code rotated");
             return new PinResult.Ok(new AppUser(id, "Owner", Role.OWNER), nextRecovery);
         }
@@ -182,13 +184,15 @@ public class UserService {
 
     @Transactional
     public void setPin(UUID userId, String pin, String actor) {
-        int changed = jdbc.sql("UPDATE users SET pin_hash = :p, failed_attempts = 0, locked_until = NULL "
-                        + "WHERE id = :id AND active = TRUE")
+        int changed = jdbc.sql("UPDATE users SET pin_hash = :p, failed_attempts = 0, locked_until = NULL, "
+                        + "token_version = token_version + 1 WHERE id = :id AND active = TRUE")
                 .param("p", encoder.encode(pin)).param("id", userId).update();
         if (changed == 0) {
             throw ApiException.notFound("User");
         }
-        jwt.revokeAllForUser(userId);
+        long nextVersion = jdbc.sql("SELECT token_version FROM users WHERE id = :id")
+                .param("id", userId).query(Long.class).single();
+        jwt.recordTokenVersion(userId, nextVersion);
         audit.record(actor, "user.pin_changed", userId.toString());
     }
 
