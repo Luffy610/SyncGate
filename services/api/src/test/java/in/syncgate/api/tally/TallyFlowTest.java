@@ -139,7 +139,9 @@ class TallyFlowTest extends ApiTest {
                         .get("/api/v1/backups/" + id + "/download").header("Authorization", "Bearer " + owner))
                 .andReturn().getResponse().getContentAsByteArray();
         wipeDatabase();
+        String setupDevice = deviceToken();
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/backups/restore")
+                        .header("Authorization", "Bearer " + setupDevice)
                         .file(new org.springframework.mock.web.MockMultipartFile("file", "b", "application/octet-stream", file))
                         .param("passphrase", "correct horse battery"))
                 .andExpect(status().isOk());

@@ -10,6 +10,10 @@ import 'package:test/test.dart';
 /// A tiny stand-in server: routes `METHOD path` to a handler and records every
 /// request so tests can check what the app really sent.
 class FakeServer {
+  FakeServer() {
+    json('POST /api/v1/auth/device', {'token': 'DEVICE'});
+  }
+
   final routes = <String, http.Response Function(http.Request)>{};
   final seen = <http.Request>[];
 
@@ -96,7 +100,7 @@ void main() {
   });
 
   group('authentication', () {
-    test('during setup nothing is sent with a token', () async {
+    test('during setup requests still carry the device token', () async {
       final s = FakeServer()
         ..json('GET /api/v1/setup/status', {'hasOwner': false})
         ..json('GET /api/v1/shifts', <Object>[]);
@@ -104,10 +108,37 @@ void main() {
       await api.shifts.all();
       expect(
         s.to('GET /api/v1/shifts').single.headers['Authorization'],
-        isNull,
+        'Bearer DEVICE',
       );
-      expect(s.to('POST /api/v1/auth/device'), isEmpty);
+      expect(s.to('POST /api/v1/auth/device'), hasLength(1));
     });
+
+    test(
+      'an expired admin token is dropped and returns SessionEnded',
+      () async {
+        final s = FakeServer()
+          ..json('POST /api/v1/auth/login', {
+            'token': 'ADMIN',
+            'user': {'id': 'u1', 'name': 'Owner', 'role': 'owner'},
+          })
+          ..error('GET /api/v1/workers', 401, 'UNAUTHENTICATED')
+          ..json('GET /api/v1/shifts', <Object>[]);
+        final api = backend(s);
+        await api.users.verifyPin(Role.owner, '123456');
+        await expectLater(
+          api.client.getList('api/v1/workers'),
+          throwsA(
+            isA<ApiError>().having((e) => e.code, 'code', 'SESSION_ENDED'),
+          ),
+        );
+        expect(api.client.tokens.admin, isNull);
+        await api.shifts.all();
+        expect(
+          s.to('GET /api/v1/shifts').last.headers['Authorization'],
+          'Bearer DEVICE',
+        );
+      },
+    );
 
     test(
       'after setup the gate phone signs in with its device key once',

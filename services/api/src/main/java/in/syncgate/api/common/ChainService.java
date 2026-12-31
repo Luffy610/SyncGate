@@ -23,10 +23,19 @@ public class ChainService {
     public record Link(long seq, String prevHash) {}
 
     private final JdbcClient jdbc;
+    private final boolean postgres;
     private final SecureRandom random = new SecureRandom();
+    private final Object initLock = new Object();
 
-    public ChainService(JdbcClient jdbc) {
+    public ChainService(JdbcClient jdbc, javax.sql.DataSource dataSource) {
         this.jdbc = jdbc;
+        boolean pg = false;
+        try (var conn = dataSource.getConnection()) {
+            pg = conn.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres");
+        } catch (java.sql.SQLException e) {
+            pg = false;
+        }
+        this.postgres = pg;
     }
 
     /** Locks the chain head and returns the next sequence number. */
@@ -34,11 +43,22 @@ public class ChainService {
     public Link reserve(String chain) {
         // Seed the row atomically before locking so concurrent first appends cannot collide on the PK.
         String genesis = randomHex();
-        jdbc.sql("INSERT INTO chain_heads (name, genesis, last_seq, last_hash) VALUES (:n, :g, 0, :g) "
-                        + "ON CONFLICT (name) DO NOTHING")
-                .param("n", chain)
-                .param("g", genesis)
-                .update();
+        if (postgres) {
+            jdbc.sql("INSERT INTO chain_heads (name, genesis, last_seq, last_hash) VALUES (:n, :g, 0, :g) "
+                            + "ON CONFLICT (name) DO NOTHING")
+                    .param("n", chain)
+                    .param("g", genesis)
+                    .update();
+        } else {
+            synchronized (initLock) {
+                jdbc.sql("INSERT INTO chain_heads (name, genesis, last_seq, last_hash) "
+                                + "SELECT :n, :g, 0, :g "
+                                + "WHERE NOT EXISTS (SELECT 1 FROM chain_heads WHERE name = :n)")
+                        .param("n", chain)
+                        .param("g", genesis)
+                        .update();
+            }
+        }
         var head = jdbc.sql("SELECT genesis, last_seq, last_hash FROM chain_heads WHERE name = :n FOR UPDATE")
                 .param("n", chain)
                 .query((rs, i) -> new String[] {rs.getString(1), String.valueOf(rs.getLong(2)), rs.getString(3)})
