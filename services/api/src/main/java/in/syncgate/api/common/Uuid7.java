@@ -7,6 +7,8 @@ import java.util.UUID;
 public final class Uuid7 {
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static long lastMs = -1L;
+    private static int sequence = 0;
 
     private Uuid7() {}
 
@@ -14,13 +16,24 @@ public final class Uuid7 {
         return next(System.currentTimeMillis());
     }
 
-    public static UUID next(long epochMillis) {
-        byte[] r = new byte[10];
+    public static synchronized UUID next(long epochMillis) {
+        if (epochMillis == lastMs) {
+            sequence = (sequence + 1) & 0x0FFF;
+            if (sequence == 0) {
+                epochMillis++;
+            }
+        } else if (epochMillis > lastMs) {
+            sequence = RANDOM.nextInt(256); // leave plenty of monotonic headroom within the millisecond
+        } else {
+            sequence = (sequence + 1) & 0x0FFF;
+        }
+        lastMs = Math.max(lastMs, epochMillis);
+        byte[] r = new byte[8];
         RANDOM.nextBytes(r);
-        long msb = (epochMillis & 0xFFFFFFFFFFFFL) << 16;
-        msb |= 0x7000L | ((r[0] & 0x0FL) << 8) | (r[1] & 0xFFL);
+        long msb = (lastMs & 0xFFFFFFFFFFFFL) << 16;
+        msb |= 0x7000L | (sequence & 0x0FFFL);
         long lsb = 0L;
-        for (int i = 2; i < 10; i++) {
+        for (int i = 0; i < 8; i++) {
             lsb = (lsb << 8) | (r[i] & 0xFFL);
         }
         lsb = (lsb & 0x3FFFFFFFFFFFFFFFL) | 0x8000000000000000L;
