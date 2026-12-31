@@ -56,10 +56,8 @@ class ApiWorkerRepository implements WorkerRepository {
         'POST',
         'api/v1/workers',
         body: workerRequest(
-          id: uuidFor(
-            'worker:${worker.code.trim().toLowerCase()}:'
-            '${dateToJson(worker.dateOfBirth)}',
-          ),
+          // Do not derive id from code+dob: that would mask DUPLICATE_WORKER_CODE
+          // for another worker or return 404 when matching an erased stub.
           code: worker.code,
           name: worker.name,
           dateOfBirth: worker.dateOfBirth,
