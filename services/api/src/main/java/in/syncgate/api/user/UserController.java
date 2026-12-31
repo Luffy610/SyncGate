@@ -4,6 +4,7 @@ import in.syncgate.api.common.Db;
 import in.syncgate.api.domain.Wire;
 import in.syncgate.api.security.Caller;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -21,7 +22,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 @RequestMapping("/api/v1/users")
 public class UserController {
 
-    public record PinRequest(@Pattern(regexp = "^[0-9]{6}$", message = "PIN must be 6 digits") String pin) {}
+    public record PinRequest(@NotBlank @Pattern(regexp = "^[0-9]{6}$", message = "PIN must be 6 digits") String pin) {}
 
     private final UserService users;
 

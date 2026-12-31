@@ -25,7 +25,8 @@ public record SyncgateProperties(
             @DefaultValue("30d") Duration deviceTokenTtl,
             @DefaultValue("16384") int argon2MemoryKib,
             @DefaultValue("3") int argon2Iterations,
-            @DefaultValue List<String> allowedOrigins) {}
+            @DefaultValue List<String> allowedOrigins,
+            @DefaultValue("false") boolean trustProxy) {}
 
     public record Backup(
             @DefaultValue("./data/backups") String dir,

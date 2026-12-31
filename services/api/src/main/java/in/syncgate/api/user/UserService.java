@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Admin users and PINs (ADR-0004). PINs and the recovery code are stored only
@@ -30,7 +32,11 @@ public class UserService {
 
     /** Outcome of a PIN check; the controller turns it into an HTTP answer. */
     public sealed interface PinResult {
-        record Ok(AppUser user) implements PinResult {}
+        record Ok(AppUser user, String recoveryCode) implements PinResult {
+            public Ok(AppUser user) {
+                this(user, null);
+            }
+        }
 
         record Wrong(int attemptsLeft, Duration lockedFor) implements PinResult {}
 
@@ -82,7 +88,16 @@ public class UserService {
         } catch (DuplicateKeyException e) {
             throw ApiException.conflict("SETUP_DONE", "This device is already set up");
         }
-        ownerExists = true;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    ownerExists = true;
+                }
+            });
+        } else {
+            ownerExists = true;
+        }
         audit.record("Owner", "owner.created", null);
         return recovery;
     }
@@ -141,10 +156,15 @@ public class UserService {
             return new PinResult.Locked(Duration.between(now, lockedUntil));
         }
         if (r[1] != null && encoder.matches(normalise(recoveryCode), (String) r[1])) {
-            jdbc.sql("UPDATE users SET pin_hash = :p, failed_attempts = 0, locked_until = NULL WHERE id = :id")
-                    .param("p", encoder.encode(newPin)).param("id", id).update();
-            audit.record("Owner", "owner.pin_reset", "recovery code");
-            return new PinResult.Ok(new AppUser(id, "Owner", Role.OWNER));
+            String nextRecovery = newRecoveryCode();
+            jdbc.sql("UPDATE users SET pin_hash = :p, recovery_hash = :r, failed_attempts = 0, locked_until = NULL "
+                            + "WHERE id = :id")
+                    .param("p", encoder.encode(newPin))
+                    .param("r", encoder.encode(normalise(nextRecovery)))
+                    .param("id", id)
+                    .update();
+            audit.record("Owner", "owner.pin_reset", "recovery code rotated");
+            return new PinResult.Ok(new AppUser(id, "Owner", Role.OWNER), nextRecovery);
         }
         return recordFailure(id, (Integer) r[2] + 1, now, Role.OWNER);
     }
