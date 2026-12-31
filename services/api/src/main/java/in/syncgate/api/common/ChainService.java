@@ -32,19 +32,18 @@ public class ChainService {
     /** Locks the chain head and returns the next sequence number. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Link reserve(String chain) {
+        // Seed the row atomically before locking so concurrent first appends cannot collide on the PK.
+        String genesis = randomHex();
+        jdbc.sql("INSERT INTO chain_heads (name, genesis, last_seq, last_hash) VALUES (:n, :g, 0, :g) "
+                        + "ON CONFLICT (name) DO NOTHING")
+                .param("n", chain)
+                .param("g", genesis)
+                .update();
         var head = jdbc.sql("SELECT genesis, last_seq, last_hash FROM chain_heads WHERE name = :n FOR UPDATE")
                 .param("n", chain)
                 .query((rs, i) -> new String[] {rs.getString(1), String.valueOf(rs.getLong(2)), rs.getString(3)})
-                .optional();
-        if (head.isEmpty()) {
-            String genesis = randomHex();
-            jdbc.sql("INSERT INTO chain_heads (name, genesis, last_seq, last_hash) VALUES (:n, :g, 0, :g)")
-                    .param("n", chain)
-                    .param("g", genesis)
-                    .update();
-            return new Link(1, genesis);
-        }
-        return new Link(Long.parseLong(head.get()[1]) + 1, head.get()[2]);
+                .single();
+        return new Link(Long.parseLong(head[1]) + 1, head[2]);
     }
 
     /** Records the new head after the row has been inserted. */
