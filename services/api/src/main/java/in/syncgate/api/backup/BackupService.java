@@ -10,7 +10,9 @@ import in.syncgate.api.common.Db;
 import in.syncgate.api.common.Uuid7;
 import in.syncgate.api.config.SyncgateProperties;
 import in.syncgate.api.settings.SettingsService;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.NoSuchFileException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -32,11 +34,15 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -74,11 +80,13 @@ public class BackupService {
     private final AttendanceService attendance;
     private final ChainService chain;
     private final SettingsService settings;
+    private final ObjectProvider<BackupService> self;
     private final JsonMapper json = JsonMapper.builder().build();
     private final SecureRandom random = new SecureRandom();
 
     public BackupService(JdbcClient jdbc, AppClock clock, SyncgateProperties props, BackupStore store,
-            AuditService audit, AttendanceService attendance, ChainService chain, SettingsService settings) {
+            AuditService audit, AttendanceService attendance, ChainService chain, SettingsService settings,
+            ObjectProvider<BackupService> self) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.props = props;
@@ -87,6 +95,7 @@ public class BackupService {
         this.attendance = attendance;
         this.chain = chain;
         this.settings = settings;
+        this.self = self;
     }
 
     // ---- passphrase --------------------------------------------------------
@@ -96,14 +105,26 @@ public class BackupService {
         if (passphrase == null || passphrase.length() < 8 || passphrase.length() > 128) {
             throw ApiException.invalid("The passphrase must be 8 to 128 characters");
         }
+        int memoryKib = props.backup().argon2MemoryKib();
+        int iterations = props.backup().argon2Iterations();
         byte[] salt = BackupCodec.newSalt();
-        byte[] key = BackupCodec.deriveKey(passphrase, salt, props.backup().argon2MemoryKib(),
-                props.backup().argon2Iterations());
-        jdbc.sql("DELETE FROM backup_key").update();
-        jdbc.sql("INSERT INTO backup_key (id, salt, wrapped, verifier) VALUES (1, :s, :w, :v)")
-                .param("s", HexFormat.of().formatHex(salt)).param("w", wrap(key)).param("v", verifier(key)).update();
+        byte[] key = BackupCodec.deriveKey(passphrase, salt, memoryKib, iterations);
+        saveBackupKey(key, salt, memoryKib, iterations);
         settings.markPassphraseSet();
         audit.record(actor, "backup.passphrase_set", null);
+    }
+
+    private void saveBackupKey(byte[] key, byte[] salt, int memoryKib, int iterations) {
+        jdbc.sql("DELETE FROM backup_key").update();
+        jdbc.sql("""
+                INSERT INTO backup_key (id, salt, wrapped, verifier, argon2_memory_kib, argon2_iterations)
+                VALUES (1, :s, :w, :v, :m, :it)""")
+                .param("s", HexFormat.of().formatHex(salt))
+                .param("w", wrap(key))
+                .param("v", verifier(key))
+                .param("m", memoryKib)
+                .param("it", iterations)
+                .update();
     }
 
     public boolean passphraseSet() {
@@ -112,23 +133,35 @@ public class BackupService {
 
     // ---- create ------------------------------------------------------------
 
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public BackupRecord backupNow(String actor) {
-        var keyRow = jdbc.sql("SELECT salt, wrapped FROM backup_key WHERE id = 1")
-                .query((rs, i) -> new String[] {rs.getString(1), rs.getString(2)}).optional()
+        var keyRow = jdbc.sql("SELECT salt, wrapped, argon2_memory_kib, argon2_iterations FROM backup_key WHERE id = 1")
+                .query((rs, i) -> new Object[] {rs.getString(1), rs.getString(2), rs.getInt(3), rs.getInt(4)})
+                .optional()
                 .orElseThrow(() -> ApiException.conflict("PASSPHRASE_NOT_SET", "Set a backup passphrase first"));
-        byte[] salt = HexFormat.of().parseHex(keyRow[0]);
-        byte[] key = unwrap(keyRow[1]);
+        byte[] salt = HexFormat.of().parseHex((String) keyRow[0]);
+        byte[] key = unwrap((String) keyRow[1]);
+        int memoryKib = (Integer) keyRow[2];
+        int iterations = (Integer) keyRow[3];
 
         byte[] dump = json.writeValueAsBytes(dump());
-        byte[] file = BackupCodec.encrypt(dump, key, new BackupCodec.Kdf(props.backup().argon2MemoryKib(),
-                props.backup().argon2Iterations(), salt));
+        byte[] file = BackupCodec.encrypt(dump, key, new BackupCodec.Kdf(memoryKib, iterations, salt));
 
         Instant now = clock.now();
         UUID id = Uuid7.next();
         String name = "syncgate-" + now.atZone(clock.zone()).toLocalDate() + "-"
                 + id.toString().substring(0, 8) + ".sgbackup";
         store.put(name, file);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        store.delete(name);
+                    }
+                }
+            });
+        }
         BackupRecord record = new BackupRecord(id, now, store.destinationName(), name, sha256(file), file.length);
         jdbc.sql("""
                 INSERT INTO backups (id, created_at, destination, file_name, sha256, size_bytes, created_by)
@@ -145,7 +178,8 @@ public class BackupService {
     public void scheduled() {
         try {
             if (settings.load().autoBackup() && passphraseSet()) {
-                backupNow("System");
+                // Go through the Spring proxy so @Transactional(REPEATABLE_READ) applies.
+                self.getObject().backupNow("System");
             }
         } catch (RuntimeException e) {
             log.warn("Scheduled backup failed: {}", e.toString());
@@ -170,14 +204,35 @@ public class BackupService {
     public byte[] download(UUID id) {
         BackupRecord record = list().stream().filter(b -> b.id().equals(id)).findFirst()
                 .orElseThrow(() -> ApiException.notFound("Backup"));
-        return store.get(record.fileName());
+        try {
+            return store.get(record.fileName());
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                throw ApiException.notFound("Backup file");
+            }
+            throw e;
+        }
     }
 
     private void prune() {
         List<BackupRecord> all = list();
+        List<String> toDelete = new ArrayList<>();
         for (int i = props.backup().retention(); i < all.size(); i++) {
-            store.delete(all.get(i).fileName());
+            toDelete.add(all.get(i).fileName());
             jdbc.sql("DELETE FROM backups WHERE id = :id").param("id", all.get(i).id()).update();
+        }
+        if (toDelete.isEmpty()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    toDelete.forEach(store::delete);
+                }
+            });
+        } else {
+            toDelete.forEach(store::delete);
         }
     }
 
@@ -191,11 +246,13 @@ public class BackupService {
             throw ApiException.invalid("Enter the backup passphrase");
         }
         requirePristine();
+        BackupCodec.Kdf kdf;
+        byte[] derivedKey;
         Map<String, Object> dump;
         try {
-            BackupCodec.Kdf kdf = BackupCodec.readKdf(file);
-            byte[] key = BackupCodec.deriveKey(passphrase, kdf.salt(), kdf.memoryKib(), kdf.iterations());
-            dump = json.readValue(BackupCodec.decrypt(file, key), Map.class);
+            kdf = BackupCodec.readKdf(file);
+            derivedKey = BackupCodec.deriveKey(passphrase, kdf.salt(), kdf.memoryKib(), kdf.iterations());
+            dump = json.readValue(BackupCodec.decrypt(file, derivedKey), Map.class);
         } catch (BackupException e) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
                     e.wrongPassphrase() ? "BAD_PASSPHRASE" : "BACKUP_CORRUPT", e.getMessage());
@@ -209,7 +266,7 @@ public class BackupService {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "BACKUP_CORRUPT", "The backup file is damaged");
         }
 
-        for (String table : List.of("chain_heads", "exports", "licence", "departments", "app_settings")) {
+        for (String table : List.of("chain_heads", "exports", "licence", "shifts", "departments", "app_settings")) {
             jdbc.sql("DELETE FROM " + table).update();
         }
         int total = 0;
@@ -233,6 +290,10 @@ public class BackupService {
                     "The records in this backup do not add up and cannot be restored");
         }
 
+        // Keep backing up automatically after restore using the passphrase just verified.
+        saveBackupKey(derivedKey, kdf.salt(), kdf.memoryKib(), kdf.iterations());
+        settings.markPassphraseSet();
+
         // Face codes never travel with a backup: everyone must enrol again on this device.
         jdbc.sql("UPDATE workers SET face_status = 'needsFace'").update();
         audit.record(actor, "backup.restored", total + " records");
@@ -240,7 +301,7 @@ public class BackupService {
     }
 
     private void requirePristine() {
-        for (String table : List.of("users", "workers", "shifts", "attendance_events", "audit_log")) {
+        for (String table : List.of("users", "workers", "attendance_events")) {
             if (jdbc.sql("SELECT COUNT(*) FROM " + table).query(Integer.class).single() > 0) {
                 throw ApiException.conflict("NOT_EMPTY",
                         "Restore is only possible on a fresh install, before setup");

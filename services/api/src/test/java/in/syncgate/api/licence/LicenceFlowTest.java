@@ -67,8 +67,19 @@ class LicenceFlowTest extends ApiTest {
 
     @Test
     void onlyTheOwnerOrSetupCanChangeTheLicenceButTheGateCanRead() throws Exception {
-        // First run: the wizard has no credentials yet.
-        postJson("/api/v1/licence/activate", null, "{\"key\":\"SGT-4F7K-2Q9M-A1B2\"}").andExpect(status().isOk());
+        String setupDevice = deviceToken();
+        // Anonymous caller cannot activate during setup.
+        postJson("/api/v1/licence/activate", null, "{\"key\":\"SGT-4F7K-2Q9M-A1B2\"}")
+                .andExpect(status().isUnauthorized());
+        // First run: the wizard uses the device token.
+        postJson("/api/v1/licence/activate", setupDevice, "{\"key\":\"SGT-4F7K-2Q9M-A1B2\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresOn").value("2027-10-24"));
+        // Re-entering the same key later must not extend its expiry.
+        clock.advance(Duration.ofDays(30));
+        postJson("/api/v1/licence/activate", setupDevice, "{\"key\":\"SGT-4F7K-2Q9M-A1B2\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresOn").value("2027-10-24"));
         String owner = createOwner("123456");
         String device = deviceToken();
         getJson("/api/v1/licence", device).andExpect(status().isOk());

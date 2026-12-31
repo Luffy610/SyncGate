@@ -189,15 +189,24 @@ public class ExportService {
 
             Sheet review = book.createSheet("Exceptions");
             writeRow(review.createRow(0), List.of("Kind", "Date", "Worker ID", "Actor"), head, null);
+            var codeById = rows.stream().collect(java.util.stream.Collectors.toMap(
+                    r -> r.worker().id(), r -> r.worker().code(), (a, b) -> a));
             int e = 1;
             for (var ex : exceptions.all()) {
                 if (ex.resolved()) {
                     continue;
                 }
+                LocalDate exDay = ex.at().atZone(clock.zone()).toLocalDate();
+                if (!YearMonth.from(exDay).equals(month)) {
+                    continue;
+                }
+                if (ex.workerId() != null && !codeById.containsKey(ex.workerId())) {
+                    continue;
+                }
                 Row sheetRow = review.createRow(e++);
                 sheetRow.createCell(0).setCellValue(Wire.of(ex.kind()));
-                sheetRow.createCell(1).setCellValue(ex.at().atZone(clock.zone()).toLocalDate().format(DMY));
-                sheetRow.createCell(2).setCellValue(ex.workerId() == null ? "" : ex.workerId().toString());
+                sheetRow.createCell(1).setCellValue(exDay.format(DMY));
+                sheetRow.createCell(2).setCellValue(ex.workerId() == null ? "" : codeById.get(ex.workerId()));
                 sheetRow.createCell(3).setCellValue(ex.actor() == null ? "" : ex.actor());
             }
 

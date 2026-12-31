@@ -20,3 +20,5 @@ syncgate:
     argon2-iterations: 1
   licence:
     mock: true
+  recognition:
+    mode: mock

@@ -28,8 +28,11 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Activation here is a stand-in for the separate licence server: in
  * {@code mock} mode any well-formed key activates; otherwise the key must be
- * in {@code issued_licence_keys}. The signed token (Ed25519) is real, so the
- * app can later verify it offline.
+ * in {@code issued_licence_keys}. The Ed25519 token is currently signed with a
+ * key derived from the server master key as a stand-in; before GA, signing
+ * must move to the vendor licence server so the private key never sits on a
+ * customer install. Enforcement of {@code RESTRICTED}/{@code max_workers} is
+ * currently app-side by design so this server never blocks export or backup.
  */
 @Service
 public class LicenceService {
@@ -89,6 +92,14 @@ public class LicenceService {
         if (!KEY.matcher(key).matches()) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_LICENCE_KEY", "That key is not valid");
         }
+        Status existing = current();
+        // Re-entering the already-installed key is idempotent and never extends its expiry.
+        if (key.equals(existing.key())) {
+            if (!props.licence().mock() && isKeyRevoked(key)) {
+                markRevoked(key, actor);
+            }
+            return current();
+        }
         if (props.licence().mock()) {
             // Demo switch carried over from the Flutter fakes: a key containing NONET behaves as offline.
             if (key.replace("-", "").contains("NONET")) {
@@ -96,7 +107,7 @@ public class LicenceService {
             }
         } else {
             int updated = jdbc.sql("UPDATE issued_licence_keys SET activated_at = :now "
-                            + "WHERE licence_key = :k AND revoked = FALSE")
+                            + "WHERE licence_key = :k AND revoked = FALSE AND activated_at IS NULL")
                     .param("k", key).param("now", Db.ts(clock.now())).update();
             if (updated == 0) {
                 throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_LICENCE_KEY", "That key is not valid");
@@ -124,16 +135,35 @@ public class LicenceService {
         return current();
     }
 
-    /** Refreshes the check-in time and re-signs the token. */
+    /** Refreshes the check-in time and re-signs the token, or marks it revoked. */
     @Transactional
     public Status checkIn(String actor) {
         Status status = current();
         if (status.state() != LicenceState.ACTIVE && status.state() != LicenceState.GRACE_OVERDUE) {
             return status;
         }
+        if (!props.licence().mock() && status.key() != null && isKeyRevoked(status.key())) {
+            markRevoked(status.key(), actor);
+            return current();
+        }
         jdbc.sql("UPDATE licence SET last_checkin = :now, token = :t WHERE id = 1")
                 .param("now", Db.ts(clock.now())).param("t", token(status.key(), status.expiresOn())).update();
         return current();
+    }
+
+    private boolean isKeyRevoked(String key) {
+        return jdbc.sql("SELECT revoked FROM issued_licence_keys WHERE licence_key = :k")
+                .param("k", key)
+                .query(Boolean.class)
+                .optional()
+                .orElse(false);
+    }
+
+    private void markRevoked(String key, String actor) {
+        jdbc.sql("UPDATE licence SET state = 'revoked', token = NULL, last_checkin = :now WHERE id = 1")
+                .param("now", Db.ts(clock.now()))
+                .update();
+        audit.record(actor, "licence.revoked", key.substring(0, 8) + "…");
     }
 
     /** {@code v1.<payload>.<signature>}, both base64url. Payload is small, signed JSON. */
@@ -174,6 +204,10 @@ public class LicenceService {
         return jdbc.sql("SELECT token FROM licence WHERE id = 1").query(String.class).optional().orElse(null);
     }
 
+    /**
+     * Stand-in seed derived from masterKey for local/prototype verification.
+     * Production must replace this with vendor-side Ed25519 signing.
+     */
     private static byte[] seed(SyncgateProperties props) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
