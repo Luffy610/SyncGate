@@ -22,21 +22,30 @@ class ApiAttendanceRepository implements AttendanceRepository {
   @override
   Stream<List<AttendanceEvent>> watchDay(DateTime day) => _day(day).watch();
 
+  static const _maxCachedDays = 14;
+
   Refreshable<List<AttendanceEvent>> _day(DateTime day) {
     final key = dateToJson(day);
-    return _days.putIfAbsent(
-      key,
-      () => Refreshable<List<AttendanceEvent>>(
-        () async => [
-          for (final e in await _api.getList(
-            'api/v1/attendance/day',
-            query: {'date': key},
-          ))
-            eventFromJson((e! as Map).cast()),
-        ],
-        interval: const Duration(seconds: 3),
-      ),
+    final existing = _days.remove(key);
+    if (existing != null) {
+      _days[key] = existing;
+      return existing;
+    }
+    while (_days.length >= _maxCachedDays) {
+      _days.remove(_days.keys.first);
+    }
+    final refreshable = Refreshable<List<AttendanceEvent>>(
+      () async => [
+        for (final e in await _api.getList(
+          'api/v1/attendance/day',
+          query: {'date': key},
+        ))
+          eventFromJson((e! as Map).cast()),
+      ],
+      interval: const Duration(seconds: 15),
     );
+    _days[key] = refreshable;
+    return refreshable;
   }
 
   @override
@@ -116,7 +125,7 @@ class ApiExceptionRepository implements ExceptionRepository {
           for (final e in await _api.getList('api/v1/exceptions'))
             exceptionFromJson((e! as Map).cast()),
         ],
-        interval: const Duration(seconds: 5),
+        interval: const Duration(seconds: 30),
       );
 
   final ApiClient _api;
@@ -164,8 +173,10 @@ class ApiExceptionRepository implements ExceptionRepository {
   }
 }
 
-/// Reports admin actions to the server's hash-chained audit log. Reading needs
-/// the admin token; without it the list is simply empty.
+/// Reports client-only actions to the server's hash-chained audit log. Actions
+/// already recorded by the server (marks, corrections, exports, backups, etc.)
+/// are skipped here to avoid duplicate rows. Reading needs the admin token;
+/// without it the list is simply empty.
 class ApiAuditLog implements AuditLog {
   new(this._api)
     : _entries = Refreshable<List<AuditEntry>>(() async {
@@ -178,13 +189,30 @@ class ApiAuditLog implements AuditLog {
           if (e.status == 403 || e.status == 401) return const [];
           rethrow;
         }
-      }, interval: const Duration(seconds: 10));
+      }, interval: const Duration(seconds: 30));
+
+  static const _serverOwnedPrefixes = [
+    'attendance.',
+    'exception.',
+    'export.',
+    'backup.',
+    'worker.',
+    'consent.',
+    'user.pin_changed',
+    'licence.',
+    'settings.changed',
+    'owner.',
+  ];
 
   final ApiClient _api;
   final Refreshable<List<AuditEntry>> _entries;
 
   @override
   Future<void> append(AuditEntry entry) async {
+    if (_serverOwnedPrefixes.any(entry.action.startsWith)) {
+      unawaited(_entries.refresh());
+      return;
+    }
     await _api.send(
       'POST',
       'api/v1/audit',
