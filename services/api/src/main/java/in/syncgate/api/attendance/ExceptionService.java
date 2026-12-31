@@ -30,11 +30,20 @@ public class ExceptionService {
     private final JdbcClient jdbc;
     private final AppClock clock;
     private final AuditService audit;
+    private final boolean postgres;
+    private final Object scanLock = new Object();
 
-    public ExceptionService(JdbcClient jdbc, AppClock clock, AuditService audit) {
+    public ExceptionService(JdbcClient jdbc, AppClock clock, AuditService audit, javax.sql.DataSource dataSource) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.audit = audit;
+        boolean pg = false;
+        try (var conn = dataSource.getConnection()) {
+            pg = conn.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres");
+        } catch (java.sql.SQLException e) {
+            pg = false;
+        }
+        this.postgres = pg;
     }
 
     public List<ExceptionRecord> all() {
@@ -127,13 +136,26 @@ public class ExceptionService {
             if (closed) {
                 continue;
             }
-            jdbc.sql("""
-                    INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
-                    VALUES (:id, 'missingOut', :at, :w, FALSE, :ev, :inAt)
-                    ON CONFLICT (event_id, kind) DO NOTHING""")
-                    .param("id", Uuid7.next()).param("at", Db.ts(now))
-                    .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
-                    .update();
+            if (postgres) {
+                jdbc.sql("""
+                        INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
+                        VALUES (:id, 'missingOut', :at, :w, FALSE, :ev, :inAt)
+                        ON CONFLICT (event_id, kind) DO NOTHING""")
+                        .param("id", Uuid7.next()).param("at", Db.ts(now))
+                        .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
+                        .update();
+            } else {
+                synchronized (scanLock) {
+                    jdbc.sql("""
+                            INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
+                            SELECT :id, 'missingOut', :at, :w, FALSE, :ev, :inAt
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM exceptions WHERE event_id = :ev AND kind = 'missingOut')""")
+                            .param("id", Uuid7.next()).param("at", Db.ts(now))
+                            .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
+                            .update();
+                }
+            }
         }
         lastScanNow = now;
         lastScanCutoff = cutoff;
