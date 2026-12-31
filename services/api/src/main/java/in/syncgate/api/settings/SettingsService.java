@@ -79,9 +79,19 @@ public class SettingsService {
                     .param("bio", in.biometricEnabled())
                     .param("now", Db.ts(clock.now()))
                     .update();
-            if (!current.language().equals(in.language()) || current.cooldownSeconds() != in.cooldownSeconds()
-                    || current.idleMinutes() != in.idleMinutes() || current.autoBackup() != in.autoBackup()) {
-                audit.record(actor, "settings.changed", "language/cooldown/idle/backup");
+            var changed = new java.util.ArrayList<String>();
+            if (!current.language().equals(in.language())) changed.add("language");
+            if (current.idleMinutes() != in.idleMinutes()) changed.add("idleMinutes");
+            if (current.cooldownSeconds() != in.cooldownSeconds()) changed.add("cooldownSeconds");
+            if (Double.compare(current.voiceVolume(), in.voiceVolume()) != 0) changed.add("voiceVolume");
+            if (current.screenFillLight() != in.screenFillLight()) changed.add("screenFillLight");
+            if (current.use24HourClock() != in.use24HourClock()) changed.add("use24HourClock");
+            if (current.remindBackupDays() != in.remindBackupDays()) changed.add("remindBackupDays");
+            if (current.autoBackup() != in.autoBackup()) changed.add("autoBackup");
+            if (!current.gateOperatorId().equals(in.gateOperatorId().strip())) changed.add("gateOperatorId");
+            if (current.biometricEnabled() != in.biometricEnabled()) changed.add("biometricEnabled");
+            if (!changed.isEmpty()) {
+                audit.record(actor, "settings.changed", String.join(", ", changed));
             }
         } else {
             jdbc.sql("UPDATE app_settings SET mode = :mode, setup_step = :step, updated_at = :now WHERE id = 1")

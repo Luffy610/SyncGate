@@ -71,6 +71,7 @@ CREATE UNIQUE INDEX ux_workers_code ON workers (code);
 CREATE TABLE consents (
     id             UUID PRIMARY KEY,
     worker_id      UUID NOT NULL REFERENCES workers (id),
+    kind           VARCHAR(12) NOT NULL DEFAULT 'given' CHECK (kind IN ('given', 'withdrawn')),
     notice_version VARCHAR(40) NOT NULL,
     language       VARCHAR(5) NOT NULL,
     admin_id       VARCHAR(80) NOT NULL,
