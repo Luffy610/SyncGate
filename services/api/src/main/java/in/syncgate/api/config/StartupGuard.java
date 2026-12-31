@@ -49,6 +49,8 @@ public class StartupGuard implements InitializingBean {
             require(!props.licence().mock(), "licence.mock must be off in prod");
             require(props.clock().start() == null || props.clock().start().isBlank(),
                     "syncgate.clock.start (demo clock) must be unset in prod");
+            require("real".equals(env.getProperty("syncgate.recognition.mode")),
+                    "syncgate.recognition.mode must be 'real' in prod");
         }
     }
 

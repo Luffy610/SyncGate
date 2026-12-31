@@ -123,6 +123,7 @@ CREATE TABLE exceptions (
     event_count INT
 );
 CREATE INDEX ix_exceptions_open ON exceptions (resolved, at);
+CREATE UNIQUE INDEX ux_exceptions_event_kind ON exceptions (event_id, kind);
 
 CREATE TABLE audit_log (
     seq       BIGINT NOT NULL,
