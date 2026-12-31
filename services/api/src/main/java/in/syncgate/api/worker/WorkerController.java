@@ -141,6 +141,14 @@ public class WorkerController {
                 Caller.require().label());
     }
 
+    @PostMapping("/consents/withdraw")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("@caps.can('ENROL_WORKERS')")
+    public void withdrawConsent(@Valid @RequestBody ConsentRequest body) {
+        workers.withdrawConsent(Db.parseId(body.workerId()), body.noticeVersion(), body.language(), body.adminId(),
+                Caller.require().label());
+    }
+
     @GetMapping("/consents/{workerId}")
     @PreAuthorize("@caps.can('READ_CORE')")
     public Map<String, Boolean> hasConsent(@PathVariable String workerId) {

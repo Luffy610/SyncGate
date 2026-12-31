@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,33 +70,39 @@ public class AuditService {
                 .list();
     }
 
-    /** Re-computes every hash from the genesis value and compares. */
+    /** Re-computes every hash from the genesis value and compares in one snapshot. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Verification verify() {
-        String prev = chain.genesis(CHAIN);
-        if (prev == null) {
+        String genesis = chain.genesis(CHAIN);
+        if (genesis == null) {
             return new Verification(true, 0, null);
         }
-        var rows = jdbc.sql("SELECT seq, id, at, actor, action, detail, prev_hash, hash FROM audit_log ORDER BY seq")
-                .query((rs, i) -> new Object[] {
-                    rs.getLong("seq"), Db.uuid(rs, "id"), Db.instant(rs, "at"), rs.getString("actor"),
-                    rs.getString("action"), rs.getString("detail"), rs.getString("prev_hash"), rs.getString("hash")})
-                .list();
-        long expectedSeq = 1;
-        long checked = 0;
-        for (Object[] r : rows) {
-            long seq = (Long) r[0];
-            String expected = hash(prev, (UUID) r[1], (Instant) r[2], (String) r[3], (String) r[4], (String) r[5]);
-            if (seq != expectedSeq || !prev.equals(r[6]) || !expected.equals(r[7])) {
-                return new Verification(false, checked, seq);
-            }
-            prev = expected;
-            expectedSeq++;
-            checked++;
-        }
-        if (!prev.equals(chain.head(CHAIN)) || chain.headSeq(CHAIN) != checked) {
-            return new Verification(false, checked, checked + 1);
-        }
-        return new Verification(true, checked, null);
+        String headHash = chain.head(CHAIN);
+        long headSeq = chain.headSeq(CHAIN);
+        Verification result = jdbc.sql(
+                        "SELECT seq, id, at, actor, action, detail, prev_hash, hash FROM audit_log ORDER BY seq")
+                .query(rs -> {
+                    String prev = genesis;
+                    long expectedSeq = 1;
+                    long checked = 0;
+                    while (rs.next()) {
+                        long seq = rs.getLong("seq");
+                        String expected = hash(prev, Db.uuid(rs, "id"), Db.instant(rs, "at"),
+                                rs.getString("actor"), rs.getString("action"), rs.getString("detail"));
+                        if (seq != expectedSeq || !prev.equals(rs.getString("prev_hash"))
+                                || !expected.equals(rs.getString("hash"))) {
+                            return new Verification(false, checked, seq);
+                        }
+                        prev = expected;
+                        expectedSeq++;
+                        checked++;
+                    }
+                    if (!prev.equals(headHash) || headSeq != checked) {
+                        return new Verification(false, checked, checked + 1);
+                    }
+                    return new Verification(true, checked, null);
+                });
+        return result;
     }
 
     static String hash(String prev, UUID id, Instant at, String actor, String action, String detail) {

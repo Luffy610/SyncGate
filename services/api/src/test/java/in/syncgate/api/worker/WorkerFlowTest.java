@@ -23,11 +23,13 @@ class WorkerFlowTest extends ApiTest {
     @Test
     void setupWindowAllowsFirstShiftAndWorkerOnlyUntilTheOwnerExists() throws Exception {
         String shiftId = Uuid7.next().toString();
-        putJson("/api/v1/shifts/" + shiftId, null, shiftJson("Day")).andExpect(status().isOk());
-        postJson("/api/v1/workers", null, workerJson("W-0101", "Ramesh Kumar", "1990-05-01", shiftId))
+        String device = deviceToken();
+        putJson("/api/v1/shifts/" + shiftId, null, shiftJson("Day")).andExpect(status().isUnauthorized());
+        putJson("/api/v1/shifts/" + shiftId, device, shiftJson("Day")).andExpect(status().isOk());
+        postJson("/api/v1/workers", device, workerJson("W-0101", "Ramesh Kumar", "1990-05-01", shiftId))
                 .andExpect(status().isCreated());
         // The setup window cannot delete or read audit data.
-        deleteJson("/api/v1/workers/" + Uuid7.next(), null).andExpect(status().isForbidden());
+        deleteJson("/api/v1/workers/" + Uuid7.next(), device).andExpect(status().isForbidden());
 
         createOwner("123456");
         putJson("/api/v1/shifts/" + shiftId, null, shiftJson("Day")).andExpect(status().isUnauthorized());
@@ -135,5 +137,44 @@ class WorkerFlowTest extends ApiTest {
         putJson("/api/v1/settings", owner, base).andExpect(status().isConflict()); // back to setup refused
         putJson("/api/v1/settings", owner, base.replace("\"mode\":\"setup\"", "\"mode\":\"gate\"")
                 .replace(cooldown, "\"cooldownSeconds\":5")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void idempotentRetryNextCodeOverflowWithdrawalAndOvernightShiftWork() throws Exception {
+        String owner = createOwner("123456");
+        String shiftId = Uuid7.next().toString();
+        putJson("/api/v1/shifts/" + shiftId, owner, shiftJson("Day")).andExpect(status().isOk());
+
+        // Idempotent retry carrying same id and same code succeeds instead of DUPLICATE_WORKER_CODE.
+        String id = Uuid7.next().toString();
+        String body = "{\"id\":\"" + id + "\",\"code\":\"W-0200\",\"name\":\"Kiran\",\"dateOfBirth\":\"1992-01-01\","
+                + "\"department\":\"Weaving\",\"designation\":\"Op\",\"shiftId\":\"" + shiftId + "\",\"language\":\"en\"}";
+        postJson("/api/v1/workers", owner, body).andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(id));
+        postJson("/api/v1/workers", owner, body).andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(id));
+
+        // Huge numeric suffix does not break nextCode.
+        postJson("/api/v1/workers", owner, workerJson("W-99999999999", "Big Code", "1992-01-01", shiftId))
+                .andExpect(status().isCreated());
+        getJson("/api/v1/workers/next-code", owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("W-0201"));
+
+        // Consent withdrawal flips hasConsent to false; erasing keeps consent rows intact (stub).
+        postJson("/api/v1/consents", owner,
+                "{\"workerId\":\"" + id + "\",\"noticeVersion\":\"v1\",\"language\":\"en\",\"adminId\":\"Owner\"}")
+                .andExpect(status().isNoContent());
+        getJson("/api/v1/consents/" + id, owner).andExpect(jsonPath("$.hasConsent").value(true));
+        postJson("/api/v1/consents/withdraw", owner,
+                "{\"workerId\":\"" + id + "\",\"noticeVersion\":\"v1\",\"language\":\"en\",\"adminId\":\"Owner\"}")
+                .andExpect(status().isNoContent());
+        getJson("/api/v1/consents/" + id, owner).andExpect(jsonPath("$.hasConsent").value(false));
+        deleteJson("/api/v1/workers/" + id, owner).andExpect(status().isNoContent());
+        getJson("/api/v1/workers/" + id, owner).andExpect(status().isNotFound());
+
+        // Overnight shift 22:00-06:00 (grace 10m): 21:45 and 22:05 on time, 23:00 and 02:00 late.
+        var night = new in.syncgate.api.shift.ShiftService.Shift(Uuid7.next(), "Night", 22 * 60, 6 * 60, 10, 7);
+        org.junit.jupiter.api.Assertions.assertTrue(night.isOnTime(21 * 60 + 45));
+        org.junit.jupiter.api.Assertions.assertTrue(night.isOnTime(22 * 60 + 5));
+        org.junit.jupiter.api.Assertions.assertFalse(night.isOnTime(23 * 60));
+        org.junit.jupiter.api.Assertions.assertFalse(night.isOnTime(2 * 60));
     }
 }
