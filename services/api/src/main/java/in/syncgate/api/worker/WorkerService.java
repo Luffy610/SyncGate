@@ -107,16 +107,17 @@ public class WorkerService {
                 .param("con", blankToNull(in.contractor())).param("phone", blankToNull(in.phone()))
                 .param("lang", in.language()).param("now", Db.ts(clock.now()))
                 .update();
-        audit.record(actor, "worker.enrolled", in.code() + " " + clean(in.name()));
+        audit.record(actor, "worker.enrolled", code + " " + clean(in.name()));
         return require(id);
     }
 
     @Transactional
     public Worker update(UUID id, NewWorker in, String actor) {
         Worker existing = require(id);
-        validate(in.code(), in.name(), in.dateOfBirth(), in.language());
+        String code = in.code() == null ? null : in.code().strip();
+        validate(code, in.name(), in.dateOfBirth(), in.language());
         shifts.find(in.shiftId()).orElseThrow(() -> ApiException.invalid("Unknown shift"));
-        if (!isCodeUnique(in.code(), id)) {
+        if (!isCodeUnique(code, id)) {
             throw ApiException.conflict("DUPLICATE_WORKER_CODE", "That worker ID is already in use");
         }
         ensureDepartment(in.department());
@@ -124,7 +125,7 @@ public class WorkerService {
                 UPDATE workers SET code = :code, name = :name, date_of_birth = :dob, department = :dep,
                     designation = :des, shift_id = :shift, contractor = :con, phone = :phone, language = :lang
                 WHERE id = :id""")
-                .param("code", in.code().strip()).param("name", clean(in.name())).param("dob", in.dateOfBirth())
+                .param("code", code).param("name", clean(in.name())).param("dob", in.dateOfBirth())
                 .param("dep", clean(in.department())).param("des", clean(in.designation()))
                 .param("shift", in.shiftId()).param("con", blankToNull(in.contractor()))
                 .param("phone", blankToNull(in.phone())).param("lang", in.language()).param("id", id)
