@@ -15,7 +15,7 @@ Progress and open items: [backend-progress.md](backend-progress.md).
 | 5 | feat(api): muster, daily view, Excel and CSV export | `feature/backend-reports-export` | [PR #7](https://github.com/Luffy610/SyncGate/pull/7) |
 | 6 | feat(api): encrypted .sgbackup backup and verified restore | `feature/backend-backup-restore` | [PR #8](https://github.com/Luffy610/SyncGate/pull/8) |
 | 7 | feat(api): licence state, trial, activation and signed token | `feature/backend-licence` | [PR #9](https://github.com/Luffy610/SyncGate/pull/9) |
-| 8 | feat(app): CSV export option (Tally removal is reverted in #10) | `feature/export-csv-frontend` | [PR #10](https://github.com/Luffy610/SyncGate/pull/10) |
+| 8 | feat(app): CSV export option (Tally removal is reverted in PR #12) | `feature/export-csv-frontend` | [PR #10](https://github.com/Luffy610/SyncGate/pull/10) |
 | 9 | feat(app): Dart API client (sg_api) and wiring to the back end | `feature/flutter-api-client` | [PR #11](https://github.com/Luffy610/SyncGate/pull/11) |
 | 10 | feat: bring Tally back with a server side; keep CSV as a third export | `feature/tally-export` | [PR #12](https://github.com/Luffy610/SyncGate/pull/12) |
 | 11 | feat: real Android services, restore screen, token revocation and device test | `feature/android-platform-services` | [PR #13](https://github.com/Luffy610/SyncGate/pull/13) |
@@ -81,7 +81,7 @@ Dates drive the state (trial, active, grace, restricted); export and backup are 
 
 **Tests:** 48 server tests.
 
-### 8. feat(app): CSV export option (Tally removal is reverted in #10)
+### 8. feat(app): CSV export option (Tally removal is reverted in PR #12)
 
 `feature/export-csv-frontend` into `master`
 

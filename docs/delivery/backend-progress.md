@@ -67,6 +67,10 @@ Each step is one branch with feature-scoped commits. Every step ended with the t
 7. Tally XML import QA against a real Tally Prime company.
 8. iOS: Mac access, Swift native code, Xcode flavour schemes.
 9. Legal items that gate GA: TBD-L1 (legal basis text), TBD-L2 (model licences), TBD-L3 (retention periods).
+10. Deployment provisioning: Phase 1 back end is single-tenant per install, so `API_BASE_URL` and `DEVICE_KEY` must be provisioned per customer instead of baked into a shared `prod.json` build.
+11. Move Ed25519 licence signing to the vendor licence server (the current `masterKey`-derived key is a stand-in only).
+12. Design a keystore-backed server credential flow before re-enabling biometric unlock in API mode (currently disabled when `api != null`).
+13. Add a Maven test job for `services/api` to `.github/workflows/pr.yml` (CI currently runs only the `dart` job).
 
 ## 5. How to keep this page current
 
