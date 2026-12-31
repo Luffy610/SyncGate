@@ -165,10 +165,12 @@ CREATE TABLE backups (
 );
 
 CREATE TABLE backup_key (
-    id       INT PRIMARY KEY CHECK (id = 1),
-    salt     VARCHAR(64) NOT NULL,
-    wrapped  TEXT NOT NULL,
-    verifier VARCHAR(64) NOT NULL
+    id                INT PRIMARY KEY CHECK (id = 1),
+    salt              VARCHAR(64) NOT NULL,
+    wrapped           TEXT NOT NULL,
+    verifier          VARCHAR(64) NOT NULL,
+    argon2_memory_kib INT NOT NULL DEFAULT 65536,
+    argon2_iterations INT NOT NULL DEFAULT 3
 );
 
 CREATE TABLE exports (

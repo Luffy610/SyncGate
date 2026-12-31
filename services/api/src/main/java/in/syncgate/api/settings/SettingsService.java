@@ -90,7 +90,7 @@ public class SettingsService {
             if (current.autoBackup() != in.autoBackup()) changed.add("autoBackup");
             if (!current.gateOperatorId().equals(in.gateOperatorId().strip())) changed.add("gateOperatorId");
             if (current.biometricEnabled() != in.biometricEnabled()) changed.add("biometricEnabled");
-            if (!changed.isEmpty()) {
+            if (users.ownerExists() && !changed.isEmpty()) {
                 audit.record(actor, "settings.changed", String.join(", ", changed));
             }
         } else {
