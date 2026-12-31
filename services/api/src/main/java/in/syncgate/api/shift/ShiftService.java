@@ -24,8 +24,11 @@ public class ShiftService {
 
         /** True when an IN at {@code minuteOfDay} is within the grace period. */
         public boolean isOnTime(int minuteOfDay) {
-            if (crossesMidnight() && minuteOfDay < endMinute) {
-                return true;
+            if (crossesMidnight()) {
+                int elapsed = Math.floorMod(minuteOfDay - startMinute, 24 * 60);
+                // Early arrivals up to 6 hours before shift start count as on time;
+                // post-midnight arrivals hours after shift start are late.
+                return elapsed <= graceMinutes || elapsed >= 24 * 60 - 360;
             }
             return minuteOfDay <= startMinute + graceMinutes;
         }

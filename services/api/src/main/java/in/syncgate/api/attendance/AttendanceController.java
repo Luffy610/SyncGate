@@ -67,8 +67,7 @@ public class AttendanceController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("@caps.can('MANUAL_ENTRY')")
     public EventDto manualMark(@Valid @RequestBody ManualMarkRequest body) {
-        String actor = body.markedBy() == null || body.markedBy().isBlank() ? Caller.require().label()
-                : body.markedBy().strip();
+        String actor = Caller.require().label();
         return dto(attendance.markManual(optionalId(body.id()), Db.parseId(body.workerId()),
                 Wire.parse(ManualReason.class, body.reason()), actor));
     }
@@ -77,8 +76,7 @@ public class AttendanceController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("@caps.can('CORRECTIONS')")
     public EventDto correction(@Valid @RequestBody CorrectionRequest body) {
-        String actor = body.markedBy() == null || body.markedBy().isBlank() ? Caller.require().label()
-                : body.markedBy().strip();
+        String actor = Caller.require().label();
         UUID exception = body.exceptionId() == null || body.exceptionId().isBlank() ? null
                 : Db.parseId(body.exceptionId());
         return dto(attendance.correct(optionalId(body.id()), Db.parseId(body.workerId()), body.at(),

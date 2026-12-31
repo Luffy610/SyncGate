@@ -38,14 +38,19 @@ public class StartupGuard implements InitializingBean {
         for (String key : sec.deviceKeys()) {
             require(key != null && key.length() >= 16, "each device key must be at least 16 characters");
         }
-        if (env.acceptsProfiles(Profiles.of("prod"))) {
+        boolean nonLocal = env.acceptsProfiles(Profiles.of("prod"))
+                || !env.acceptsProfiles(Profiles.of("dev", "test"));
+        if (nonLocal) {
             require(!sec.jwtSecret().contains("dev-only") && !sec.jwtSecret().contains("test-"),
                     "a development JWT secret is not allowed in prod");
             require(sec.deviceKeys().stream().noneMatch(k -> k.contains("dev-device") || k.contains("test-")),
                     "a development device key is not allowed in prod");
             require(sec.argon2MemoryKib() >= 16384, "argon2 memory must be at least 16 MiB in prod");
             require(!props.licence().mock(), "licence.mock must be off in prod");
-            require(props.clock().start() == null, "syncgate.clock.start (demo clock) must be unset in prod");
+            require(props.clock().start() == null || props.clock().start().isBlank(),
+                    "syncgate.clock.start (demo clock) must be unset in prod");
+            require("real".equals(env.getProperty("syncgate.recognition.mode")),
+                    "syncgate.recognition.mode must be 'real' in prod");
         }
     }
 

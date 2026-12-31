@@ -49,8 +49,7 @@ public class GlobalExceptionHandler {
         HttpMessageNotReadableException.class,
         MissingServletRequestParameterException.class,
         MissingServletRequestPartException.class,
-        MethodArgumentTypeMismatchException.class,
-        IllegalArgumentException.class
+        MethodArgumentTypeMismatchException.class
     })
     ResponseEntity<ErrorBody> badRequest(Exception e) {
         return ResponseEntity.badRequest().body(new ErrorBody("VALIDATION", "The request is not valid", Map.of()));

@@ -11,6 +11,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import in.syncgate.api.worker.WorkerService;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -32,13 +34,16 @@ public class ExceptionController {
     public record ExceptionDto(String id, String kind, Instant at, String workerId, boolean resolved, String eventId,
             String actor, String reason, Instant inAt, Integer minutes, Integer count) {}
 
-    public record ExceptionRequest(String id, @NotBlank String kind, String workerId, String eventId, String actor,
-            Instant inAt, @Min(0) @Max(100000) Integer minutes, @Min(0) @Max(100000) Integer count) {}
+    public record ExceptionRequest(String id, @NotBlank String kind, String workerId, String eventId,
+            @Size(max = 80) String actor, Instant inAt, @Min(0) @Max(100000) Integer minutes,
+            @Min(0) @Max(100000) Integer count) {}
 
     private final ExceptionService exceptions;
+    private final WorkerService workers;
 
-    public ExceptionController(ExceptionService exceptions) {
+    public ExceptionController(ExceptionService exceptions, WorkerService workers) {
         this.exceptions = exceptions;
+        this.workers = workers;
     }
 
     @GetMapping
@@ -62,6 +67,9 @@ public class ExceptionController {
         }
         UUID id = body.id() == null || body.id().isBlank() ? null : Db.parseId(body.id());
         UUID worker = body.workerId() == null || body.workerId().isBlank() ? null : Db.parseId(body.workerId());
+        if (worker != null) {
+            workers.require(worker);
+        }
         UUID event = body.eventId() == null || body.eventId().isBlank() ? null : Db.parseId(body.eventId());
         return dto(exceptions.add(new ExceptionRecord(id, kind, null, worker, false, event, body.actor(), null,
                 body.inAt(), body.minutes(), body.count())));
