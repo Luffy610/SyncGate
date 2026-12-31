@@ -56,6 +56,12 @@ public class WorkerService {
                 .query((rs, i) -> map(rs)).list();
     }
 
+    /** Includes erased wage-record stubs so historical payroll reports stay complete. */
+    public List<Worker> allIncludingErased() {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM workers ORDER BY name, code")
+                .query((rs, i) -> map(rs)).list();
+    }
+
     public Optional<Worker> find(UUID id) {
         return jdbc.sql("SELECT " + COLUMNS + " FROM workers WHERE id = :id AND erased = FALSE")
                 .param("id", id).query((rs, i) -> map(rs)).optional();
@@ -261,12 +267,12 @@ public class WorkerService {
         return clean.isEmpty() ? null : clean;
     }
 
-    private static Worker map(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private Worker map(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Worker(Db.uuid(rs, "id"), rs.getString("code"), rs.getString("name"),
                 rs.getObject("date_of_birth", LocalDate.class), rs.getString("department"),
                 rs.getString("designation"), Db.uuid(rs, "shift_id"), rs.getString("contractor"),
                 rs.getString("phone"), rs.getString("language"),
                 Wire.parse(FaceStatus.class, rs.getString("face_status")), rs.getBoolean("active"),
-                rs.getBoolean("on_leave"), Db.instant(rs, "created_at").atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate());
+                rs.getBoolean("on_leave"), Db.instant(rs, "created_at").atZone(clock.zone()).toLocalDate());
     }
 }
