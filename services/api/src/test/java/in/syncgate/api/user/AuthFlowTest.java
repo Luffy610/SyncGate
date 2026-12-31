@@ -161,6 +161,42 @@ class AuthFlowTest extends ApiTest {
     }
 
     @Test
+    void pinChangeAndResetInvalidatePreviouslyIssuedTokens() throws Exception {
+        String device = deviceToken();
+        String setupBody = postJson("/api/v1/auth/owner", device, "{\"pin\":\"123456\"}")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String oldOwnerToken = com.jayway.jsonpath.JsonPath.read(setupBody, "$.token");
+        String recoveryCode = com.jayway.jsonpath.JsonPath.read(setupBody, "$.recoveryCode");
+
+        // Set admin PIN and issue an admin token.
+        String users = getJson("/api/v1/users", oldOwnerToken).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String adminId = com.jayway.jsonpath.JsonPath.<java.util.List<String>>read(users,
+                "$[?(@.role=='admin')].id").get(0);
+        putJson("/api/v1/users/" + adminId + "/pin", oldOwnerToken, "{\"pin\":\"234567\"}")
+                .andExpect(status().isNoContent());
+        String oldAdminToken = login("admin", "234567");
+        getJson("/api/v1/workers", oldAdminToken).andExpect(status().isOk());
+
+        // Changing admin PIN immediately revokes the old admin token; a fresh login works.
+        putJson("/api/v1/users/" + adminId + "/pin", oldOwnerToken, "{\"pin\":\"345678\"}")
+                .andExpect(status().isNoContent());
+        getJson("/api/v1/workers", oldAdminToken).andExpect(status().isUnauthorized());
+        String newAdminToken = login("admin", "345678");
+        getJson("/api/v1/workers", newAdminToken).andExpect(status().isOk());
+
+        // Resetting owner PIN immediately revokes the old owner token; the returned token works.
+        String resetBody = postJson("/api/v1/auth/reset-owner-pin", device,
+                "{\"recoveryCode\":\"" + recoveryCode + "\",\"newPin\":\"999999\"}")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String newOwnerToken = com.jayway.jsonpath.JsonPath.read(resetBody, "$.token");
+        getJson("/api/v1/users", oldOwnerToken).andExpect(status().isUnauthorized());
+        getJson("/api/v1/users", newOwnerToken).andExpect(status().isOk());
+    }
+
+    @Test
     void clientAuditUsesCallerLabelAndPrefixesAction() throws Exception {
         String owner = createOwner("123456");
         String device = deviceToken();

@@ -30,6 +30,8 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Issues and verifies short-lived HS256 access tokens with Spring Security's
@@ -78,7 +80,7 @@ public class JwtService {
         // they are issued from it as well (the demo clock only drives marks).
         Instant now = Instant.now();
         Instant expires = now.plus(ttl);
-        long version = userTokenVersion.getOrDefault(subject, 0L);
+        long version = role.isUser() ? currentTokenVersion(subject) : 0L;
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(ISSUER)
                 .id(UUID.randomUUID().toString())
@@ -100,18 +102,21 @@ public class JwtService {
             return;
         }
         Instant now = Instant.now();
-        revokedCache.put(jti, expiresAt);
-        revokedCache.entrySet().removeIf(e -> e.getValue().isBefore(now));
         jdbc.sql("DELETE FROM revoked_tokens WHERE expires_at < :now").param("now", Db.ts(now)).update();
         jdbc.sql("INSERT INTO revoked_tokens (jti, expires_at) SELECT :j, :e "
                         + "WHERE NOT EXISTS (SELECT 1 FROM revoked_tokens WHERE jti = :j)")
                 .param("j", jti).param("e", Db.ts(expiresAt)).update();
+        afterCommit(() -> {
+            revokedCache.put(jti, expiresAt);
+            revokedCache.entrySet().removeIf(e -> e.getValue().isBefore(now));
+        });
     }
 
-    /** Invalidates every existing token issued for a user (e.g. after PIN change/reset). */
-    public void revokeAllForUser(UUID userId) {
+    /** Updates the cached token_version for a user once the enclosing transaction commits. */
+    public void recordTokenVersion(UUID userId, long version) {
         if (userId != null) {
-            userTokenVersion.merge(userId.toString(), 1L, Long::sum);
+            String key = userId.toString();
+            afterCommit(() -> userTokenVersion.merge(key, version, Math::max));
         }
     }
 
@@ -119,8 +124,11 @@ public class JwtService {
         if (isRevoked(token.getId())) {
             return true;
         }
+        if (Wire.of(Role.DEVICE).equals(token.getClaimAsString("role"))) {
+            return false;
+        }
         String subject = token.getSubject();
-        long currentVersion = subject == null ? 0L : userTokenVersion.getOrDefault(subject, 0L);
+        long currentVersion = currentTokenVersion(subject);
         Long tokenVersion = token.getClaim("tv");
         long actual = tokenVersion == null ? 0L : tokenVersion;
         return actual < currentVersion;
@@ -133,6 +141,28 @@ public class JwtService {
         refreshCacheIfStale();
         Instant exp = revokedCache.get(jti);
         return exp != null && exp.isAfter(Instant.now());
+    }
+
+    private long currentTokenVersion(String subject) {
+        if (subject == null) {
+            return 0L;
+        }
+        Long cached = userTokenVersion.get(subject);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            UUID userId = UUID.fromString(subject);
+            long version = jdbc.sql("SELECT token_version FROM users WHERE id = :id")
+                    .param("id", userId)
+                    .query(Long.class)
+                    .optional()
+                    .orElse(0L);
+            userTokenVersion.merge(subject, version, Math::max);
+            return userTokenVersion.getOrDefault(subject, version);
+        } catch (IllegalArgumentException e) {
+            return 0L;
+        }
     }
 
     private void refreshCacheIfStale() {
@@ -150,5 +180,24 @@ public class JwtService {
                     return null;
                 })
                 .list();
+        jdbc.sql("SELECT id, token_version FROM users")
+                .query((rs, i) -> {
+                    userTokenVersion.merge(Db.uuid(rs, "id").toString(), rs.getLong("token_version"), Math::max);
+                    return null;
+                })
+                .list();
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 }
