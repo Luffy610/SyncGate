@@ -707,7 +707,9 @@ void tallyTests() {
         ExportFormat.tally,
         ReportFilter(month: DateTime(2026, 10)),
       );
-      expect((result as Ok<ExportResult, Failure>).value.rows, 23);
+      final export = (result as Ok<ExportResult, Failure>).value;
+      expect(export.rows, 23);
+      expect(export.unmapped, 1);
       expect(savedName, 'SyncGate_Tally_2026-10.xml');
       final sent = jsonDecode(
         s.to('POST /api/v1/exports').single.body,

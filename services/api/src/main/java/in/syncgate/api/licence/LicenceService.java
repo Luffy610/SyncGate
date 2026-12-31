@@ -95,7 +95,7 @@ public class LicenceService {
         Status existing = current();
         // Re-entering the already-installed key is idempotent and never extends its expiry.
         if (key.equals(existing.key())) {
-            if (!props.licence().mock() && isKeyRevoked(key)) {
+            if (!props.licence().mock() && existing.state() != LicenceState.REVOKED && isKeyRevoked(key)) {
                 markRevoked(key, actor);
             }
             return current();

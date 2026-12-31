@@ -154,4 +154,50 @@ class TallyFlowTest extends ApiTest {
         getJson("/api/v1/tally/mappings", again).andExpect(jsonPath("$.length()").value(0));
         clock.advance(Duration.ofSeconds(1));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void restoringAnOlderBackupWithoutTallyMappingsSucceeds() throws Exception {
+        putJson("/api/v1/backups/passphrase", owner, "{\"passphrase\":\"correct horse battery\"}");
+        String id = read(postJson("/api/v1/backups", owner, "{}"), "$.id");
+        byte[] file = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/backups/" + id + "/download").header("Authorization", "Bearer " + owner))
+                .andReturn().getResponse().getContentAsByteArray();
+
+        // Simulate a pre-Tally backup by removing tally_mappings from both tables and manifest.counts.
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        var kdf = in.syncgate.api.backup.BackupCodec.readKdf(file);
+        byte[] key = in.syncgate.api.backup.BackupCodec.deriveKey("correct horse battery", kdf.salt(),
+                kdf.memoryKib(), kdf.iterations());
+        java.util.Map<String, Object> dump = mapper.readValue(in.syncgate.api.backup.BackupCodec.decrypt(file, key),
+                java.util.Map.class);
+        ((java.util.Map<String, Object>) dump.get("tables")).remove("tally_mappings");
+        ((java.util.Map<String, Object>) ((java.util.Map<String, Object>) dump.get("manifest")).get("counts"))
+                .remove("tally_mappings");
+        byte[] olderFile = in.syncgate.api.backup.BackupCodec.encrypt(mapper.writeValueAsBytes(dump), key, kdf);
+
+        wipeDatabase();
+        String setupDevice = deviceToken();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/backups/restore")
+                        .header("Authorization", "Bearer " + setupDevice)
+                        .file(new org.springframework.mock.web.MockMultipartFile("file", "b", "application/octet-stream", olderFile))
+                        .param("passphrase", "correct horse battery"))
+                .andExpect(status().isOk());
+        String again = login("owner", "123456");
+        getJson("/api/v1/tally/mappings", again).andExpect(jsonPath("$.length()").value(0));
+
+        // Removing a core table (users) must still be rejected as BACKUP_CORRUPT.
+        ((java.util.Map<String, Object>) dump.get("tables")).remove("users");
+        ((java.util.Map<String, Object>) ((java.util.Map<String, Object>) dump.get("manifest")).get("counts"))
+                .remove("users");
+        byte[] badFile = in.syncgate.api.backup.BackupCodec.encrypt(mapper.writeValueAsBytes(dump), key, kdf);
+        wipeDatabase();
+        String setupDevice2 = deviceToken();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/backups/restore")
+                        .header("Authorization", "Bearer " + setupDevice2)
+                        .file(new org.springframework.mock.web.MockMultipartFile("file", "b", "application/octet-stream", badFile))
+                        .param("passphrase", "correct horse battery"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("BACKUP_CORRUPT"));
+    }
 }
