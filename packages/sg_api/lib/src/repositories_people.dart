@@ -56,8 +56,9 @@ class ApiWorkerRepository implements WorkerRepository {
         'POST',
         'api/v1/workers',
         body: workerRequest(
-          // Do not derive id from code+dob: that would mask DUPLICATE_WORKER_CODE
-          // for another worker or return 404 when matching an erased stub.
+          // Do not derive id from code+dob: that would mask
+          // DUPLICATE_WORKER_CODE for another worker or return 404 when
+          // matching an erased stub.
           code: worker.code,
           name: worker.name,
           dateOfBirth: worker.dateOfBirth,
