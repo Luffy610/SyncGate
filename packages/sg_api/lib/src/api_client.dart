@@ -171,7 +171,7 @@ class ApiClient {
         }
         if (!retried && token == tokens.device) {
           tokens.device = null;
-          return sendMultipart(
+          return await sendMultipart(
             path,
             file: file,
             fileName: fileName,
