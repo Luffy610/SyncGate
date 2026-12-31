@@ -123,7 +123,7 @@ public class AttendanceService {
         Instant now = clock.now();
         Optional<Event> last = lastEvent(workerId);
         if (last.isPresent() && inCooldown(last.get().at(), now, settings.cooldownSeconds())) {
-            throw ApiException.conflict("ALREADY_MARKED", "Already marked a moment ago",
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_MARKED", "Already marked a moment ago",
                     Map.of("at", last.get().at().toString(), "direction", Wire.of(last.get().direction())));
         }
         Instant dayStart = clock.today().atStartOfDay(clock.zone()).toInstant();
