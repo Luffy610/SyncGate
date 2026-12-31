@@ -16,6 +16,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Things an admin should review before payroll (FR-RPT-06). */
 @Service
@@ -30,18 +33,21 @@ public class ExceptionService {
     private final JdbcClient jdbc;
     private final AppClock clock;
     private final AuditService audit;
+    private final TransactionTemplate tx;
     private final boolean postgres;
     private final Object scanLock = new Object();
 
-    public ExceptionService(JdbcClient jdbc, AppClock clock, AuditService audit, javax.sql.DataSource dataSource) {
+    public ExceptionService(JdbcClient jdbc, AppClock clock, AuditService audit, javax.sql.DataSource dataSource,
+            org.springframework.transaction.PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.audit = audit;
+        this.tx = new TransactionTemplate(txManager);
         boolean pg = false;
         try (var conn = dataSource.getConnection()) {
             pg = conn.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres");
         } catch (java.sql.SQLException e) {
-            pg = false;
+            throw new IllegalStateException("Could not determine database product name", e);
         }
         this.postgres = pg;
     }
@@ -92,12 +98,22 @@ public class ExceptionService {
      * An IN older than {@link #MAX_SHIFT_PAIRING} with no OUT (or later IN)
      * inside that window becomes a "missing OUT" exception (FR-SHF-06), once
      * per IN event. A watermark keeps scans proportional to new check-ins
-     * instead of scanning all history, and the unique index on (event_id, kind)
-     * prevents duplicates under concurrent runs.
+     * instead of scanning all history (advancing only after commit), and the
+     * unique index on (event_id, kind) prevents duplicates under concurrency.
      */
     @Scheduled(fixedDelayString = "PT15M", initialDelayString = "PT1M")
-    @Transactional
     public void detectMissingOut() {
+        if (postgres) {
+            tx.executeWithoutResult(status -> runMissingOutScan());
+        } else {
+            // Hold scanLock across transaction commit on H2 so concurrent scans cannot collide on the unique index.
+            synchronized (scanLock) {
+                tx.executeWithoutResult(status -> runMissingOutScan());
+            }
+        }
+    }
+
+    private void runMissingOutScan() {
         Instant now = clock.now();
         Instant cutoff = now.minus(MAX_SHIFT_PAIRING);
         Instant previousNow = lastScanNow;
@@ -145,20 +161,28 @@ public class ExceptionService {
                         .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
                         .update();
             } else {
-                synchronized (scanLock) {
-                    jdbc.sql("""
-                            INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
-                            SELECT :id, 'missingOut', :at, :w, FALSE, :ev, :inAt
-                            WHERE NOT EXISTS (
-                                SELECT 1 FROM exceptions WHERE event_id = :ev AND kind = 'missingOut')""")
-                            .param("id", Uuid7.next()).param("at", Db.ts(now))
-                            .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
-                            .update();
-                }
+                jdbc.sql("""
+                        INSERT INTO exceptions (id, kind, at, worker_id, resolved, event_id, in_at)
+                        SELECT :id, 'missingOut', :at, :w, FALSE, :ev, :inAt
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM exceptions WHERE event_id = :ev AND kind = 'missingOut')""")
+                        .param("id", Uuid7.next()).param("at", Db.ts(now))
+                        .param("w", workerId).param("ev", eventId).param("inAt", Db.ts(inAt))
+                        .update();
             }
         }
-        lastScanNow = now;
-        lastScanCutoff = cutoff;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    lastScanNow = now;
+                    lastScanCutoff = cutoff;
+                }
+            });
+        } else {
+            lastScanNow = now;
+            lastScanCutoff = cutoff;
+        }
     }
 
     private static ExceptionRecord map(java.sql.ResultSet rs) throws java.sql.SQLException {
