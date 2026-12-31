@@ -43,8 +43,9 @@ public class AuditController {
     @PreAuthorize("@caps.can('AUDIT_WRITE')")
     public void append(@Valid @RequestBody AuditRequest request) {
         Caller caller = Caller.require();
-        audit.record(request.actor(), request.action(),
-                "[" + Wire.of(caller.role()) + "] " + (request.detail() == null ? "" : request.detail()));
+        String action = request.action().startsWith("app.") ? request.action() : "app." + request.action();
+        String detail = "[" + Wire.of(caller.role()) + "] " + (request.detail() == null ? "" : request.detail());
+        audit.record(caller.label(), action, detail);
     }
 
     @GetMapping

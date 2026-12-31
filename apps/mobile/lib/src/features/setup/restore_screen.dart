@@ -67,13 +67,10 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
         setState(() {
           _busy = false;
           _error = switch (failure) {
-            Unexpected(:final message)
-                when (message ?? '').contains('passphrase') =>
-              l10n.restore_errorPassphrase,
+            BadPassphrase() => l10n.restore_errorPassphrase,
             NoInternet() => l10n.restore_errorOffline,
-            Unexpected(:final message)
-                when (message ?? '').contains('fresh install') =>
-              l10n.restore_errorNotEmpty,
+            InstallNotEmpty() => l10n.restore_errorNotEmpty,
+            BackupCorrupt() || BackupTampered() => l10n.restore_errorGeneric,
             _ => l10n.restore_errorGeneric,
           };
         });

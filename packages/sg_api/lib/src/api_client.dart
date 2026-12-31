@@ -67,6 +67,16 @@ Failure failureOf(ApiError e) {
       return const NotFound();
     case 'INVALID_CORRECTION':
       return const InvalidCorrection();
+    case 'SESSION_ENDED':
+      return const SessionEnded();
+    case 'BAD_PASSPHRASE':
+      return const BadPassphrase();
+    case 'BACKUP_CORRUPT':
+      return const BackupCorrupt();
+    case 'BACKUP_TAMPERED':
+      return const BackupTampered();
+    case 'NOT_EMPTY':
+      return const InstallNotEmpty();
     default:
       return Unexpected(e.message);
   }
@@ -184,20 +194,28 @@ class ApiClient {
     try {
       final streamed = await _http.send(request).timeout(timeout);
       final response = await http.Response.fromStream(streamed);
-      if (response.statusCode == 401 &&
-          authenticated &&
-          !retried &&
-          token != null &&
-          token == tokens.device) {
-        // The device token expired: sign the phone in again, once.
-        tokens.device = null;
-        return await _request(
-          method,
-          path,
-          body: body,
-          query: query,
-          retried: true,
-        );
+      if (response.statusCode == 401 && authenticated && token != null) {
+        if (token == tokens.admin) {
+          // Admin session expired or was revoked: drop it so gate traffic
+          // falls back to the device token and the UI can prompt for PIN.
+          tokens.admin = null;
+          throw const ApiError(
+            status: 401,
+            code: 'SESSION_ENDED',
+            message: 'Your session ended. Please enter your PIN again.',
+          );
+        }
+        if (!retried && token == tokens.device) {
+          // The device token expired: sign the phone in again, once.
+          tokens.device = null;
+          return await _request(
+            method,
+            path,
+            body: body,
+            query: query,
+            retried: true,
+          );
+        }
       }
       return _check(response);
     } on ApiError {
@@ -207,23 +225,11 @@ class ApiClient {
     }
   }
 
-  /// Admin token if unlocked; otherwise the device token, but only once an
-  /// owner exists (before that the setup wizard runs without credentials).
+  /// Admin token if unlocked; otherwise the device token (required during
+  /// first-run setup as well so anonymous callers cannot claim the server).
   Future<String?> _token() async {
     if (tokens.admin != null) return tokens.admin;
-    hasOwner ??= await _fetchHasOwner();
-    if (!hasOwner!) return null;
     return tokens.device ??= await _deviceLogin();
-  }
-
-  Future<bool> _fetchHasOwner() async {
-    final response = await _request(
-      'GET',
-      'api/v1/setup/status',
-      authenticated: false,
-    );
-    final json = jsonDecode(response.body) as Map<String, Object?>;
-    return json['hasOwner']! as bool;
   }
 
   Future<String> _deviceLogin() async {

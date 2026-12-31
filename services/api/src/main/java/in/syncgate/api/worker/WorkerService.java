@@ -56,6 +56,12 @@ public class WorkerService {
                 .query((rs, i) -> map(rs)).list();
     }
 
+    /** Includes erased wage-record stubs so historical payroll reports stay complete. */
+    public List<Worker> allIncludingErased() {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM workers ORDER BY name, code")
+                .query((rs, i) -> map(rs)).list();
+    }
+
     public Optional<Worker> find(UUID id) {
         return jdbc.sql("SELECT " + COLUMNS + " FROM workers WHERE id = :id AND erased = FALSE")
                 .param("id", id).query((rs, i) -> map(rs)).optional();
@@ -66,10 +72,10 @@ public class WorkerService {
     }
 
     public String nextCode() {
-        int max = jdbc.sql("SELECT code FROM workers").query(String.class).list().stream()
-                .filter(c -> c.matches("^W-\\d+$"))
-                .mapToInt(c -> Integer.parseInt(c.substring(2)))
-                .max().orElse(100);
+        long max = jdbc.sql("SELECT code FROM workers").query(String.class).list().stream()
+                .filter(c -> c.matches("^W-\\d{1,9}$"))
+                .mapToLong(c -> Long.parseLong(c.substring(2)))
+                .max().orElse(100L);
         return String.format("W-%04d", max + 1);
     }
 
@@ -83,15 +89,17 @@ public class WorkerService {
 
     @Transactional
     public Worker add(NewWorker in, String actor) {
-        validate(in.code(), in.name(), in.dateOfBirth(), in.language());
-        shifts.find(in.shiftId()).orElseThrow(() -> ApiException.invalid("Unknown shift"));
-        if (!isCodeUnique(in.code(), null)) {
-            throw ApiException.conflict("DUPLICATE_WORKER_CODE", "That worker ID is already in use");
-        }
         UUID id = in.id() == null ? Uuid7.next() : in.id();
-        if (jdbc.sql("SELECT COUNT(*) FROM workers WHERE id = :id").param("id", id).query(Integer.class).single() > 0) {
-            // Idempotent retry of the same enrolment.
+        if (in.id() != null
+                && jdbc.sql("SELECT COUNT(*) FROM workers WHERE id = :id").param("id", id).query(Integer.class).single() > 0) {
+            // Idempotent retry of the same enrolment (must run before uniqueness check).
             return require(id);
+        }
+        String code = in.code() == null ? null : in.code().strip();
+        validate(code, in.name(), in.dateOfBirth(), in.language());
+        shifts.find(in.shiftId()).orElseThrow(() -> ApiException.invalid("Unknown shift"));
+        if (!isCodeUnique(code, null)) {
+            throw ApiException.conflict("DUPLICATE_WORKER_CODE", "That worker ID is already in use");
         }
         ensureDepartment(in.department());
         jdbc.sql("""
@@ -99,7 +107,7 @@ public class WorkerService {
                     phone, language, face_status, active, on_leave, erased, created_at)
                 VALUES (:id, :code, :name, :dob, :dep, :des, :shift, :con, :phone, :lang, 'needsFace', TRUE, FALSE,
                     FALSE, :now)""")
-                .param("id", id).param("code", in.code().strip()).param("name", clean(in.name()))
+                .param("id", id).param("code", code).param("name", clean(in.name()))
                 .param("dob", in.dateOfBirth()).param("dep", clean(in.department()))
                 .param("des", clean(in.designation())).param("shift", in.shiftId())
                 .param("con", blankToNull(in.contractor())).param("phone", blankToNull(in.phone()))
@@ -154,9 +162,10 @@ public class WorkerService {
         int events = jdbc.sql("SELECT COUNT(*) FROM attendance_events WHERE worker_id = :id")
                 .param("id", id).query(Integer.class).single();
         jdbc.sql("DELETE FROM tally_mappings WHERE worker_id = :id").param("id", id).update();
-        if (events == 0) {
+        int consents = jdbc.sql("SELECT COUNT(*) FROM consents WHERE worker_id = :id")
+                .param("id", id).query(Integer.class).single();
+        if (events == 0 && consents == 0) {
             jdbc.sql("DELETE FROM exceptions WHERE worker_id = :id").param("id", id).update();
-            jdbc.sql("DELETE FROM consents WHERE worker_id = :id").param("id", id).update();
             jdbc.sql("DELETE FROM workers WHERE id = :id").param("id", id).update();
         } else {
             jdbc.sql("""
@@ -165,7 +174,8 @@ public class WorkerService {
                     WHERE id = :id""")
                     .param("dob", LocalDate.of(1900, 1, 1)).param("id", id).update();
         }
-        audit.record(actor, "worker.erased", worker.code() + (events == 0 ? " (removed)" : " (wage stub kept)"));
+        audit.record(actor, "worker.erased", worker.code() + (events == 0 && consents == 0
+                ? " (removed)" : " (stub kept)"));
     }
 
     public List<String> departments() {
@@ -192,18 +202,34 @@ public class WorkerService {
 
     @Transactional
     public void recordConsent(UUID workerId, String noticeVersion, String language, String adminId, String actor) {
+        appendConsent(workerId, "given", noticeVersion, language, adminId, actor, "consent.recorded");
+    }
+
+    @Transactional
+    public void withdrawConsent(UUID workerId, String noticeVersion, String language, String adminId, String actor) {
+        appendConsent(workerId, "withdrawn", noticeVersion, language, adminId, actor, "consent.withdrawn");
+    }
+
+    private void appendConsent(UUID workerId, String kind, String noticeVersion, String language, String adminId,
+            String actor, String action) {
         Worker worker = require(workerId);
         jdbc.sql("""
-                INSERT INTO consents (id, worker_id, notice_version, language, admin_id, accepted_at)
-                VALUES (:id, :w, :v, :l, :a, :at)""")
-                .param("id", Uuid7.next()).param("w", workerId).param("v", noticeVersion).param("l", language)
-                .param("a", adminId).param("at", Db.ts(clock.now())).update();
-        audit.record(actor, "consent.recorded", worker.code() + " " + noticeVersion + " " + language);
+                INSERT INTO consents (id, worker_id, kind, notice_version, language, admin_id, accepted_at)
+                VALUES (:id, :w, :k, :v, :l, :a, :at)""")
+                .param("id", Uuid7.next()).param("w", workerId).param("k", kind).param("v", noticeVersion)
+                .param("l", language).param("a", adminId).param("at", Db.ts(clock.now())).update();
+        audit.record(actor, action, worker.code() + " " + noticeVersion + " " + language);
     }
 
     public boolean hasConsent(UUID workerId) {
-        return jdbc.sql("SELECT COUNT(*) FROM consents WHERE worker_id = :w").param("w", workerId)
-                .query(Integer.class).single() > 0;
+        return jdbc.sql("""
+                SELECT kind FROM consents WHERE worker_id = :w
+                ORDER BY accepted_at DESC, id DESC LIMIT 1""")
+                .param("w", workerId)
+                .query(String.class)
+                .optional()
+                .map("given"::equals)
+                .orElse(false);
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -242,12 +268,12 @@ public class WorkerService {
         return clean.isEmpty() ? null : clean;
     }
 
-    private static Worker map(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private Worker map(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Worker(Db.uuid(rs, "id"), rs.getString("code"), rs.getString("name"),
                 rs.getObject("date_of_birth", LocalDate.class), rs.getString("department"),
                 rs.getString("designation"), Db.uuid(rs, "shift_id"), rs.getString("contractor"),
                 rs.getString("phone"), rs.getString("language"),
                 Wire.parse(FaceStatus.class, rs.getString("face_status")), rs.getBoolean("active"),
-                rs.getBoolean("on_leave"), Db.instant(rs, "created_at").atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate());
+                rs.getBoolean("on_leave"), Db.instant(rs, "created_at").atZone(clock.zone()).toLocalDate());
     }
 }

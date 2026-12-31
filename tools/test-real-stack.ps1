@@ -26,8 +26,12 @@ $api = Join-Path $root 'services/api'
 $app = Join-Path $root 'apps/mobile'
 
 function Stop-Api {
+  if ($script:server -and -not $script:server.HasExited) {
+    try { & taskkill /PID $script:server.Id /T /F 2>&1 | Out-Null } catch {}
+  }
+  $escaped = [regex]::Escape($api)
   Get-CimInstance Win32_Process -Filter "Name='java.exe'" |
-    Where-Object { $_.CommandLine -match 'SyncgateApi|spring-boot' } |
+    Where-Object { $_.CommandLine -match $escaped -and $_.CommandLine -match 'SyncgateApi|spring-boot' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
@@ -48,10 +52,10 @@ $log = Join-Path $env:TEMP 'syncgate-api-test.log'
 # Windows works everywhere, so prefer it and fall back to the .cmd.
 $bash = Get-Command bash -ErrorAction SilentlyContinue
 if ($bash) {
-  $server = Start-Process -FilePath $bash.Source -ArgumentList '-c', '"./mvnw -q spring-boot:run"' `
+  $server = Start-Process -FilePath $bash.Source -ArgumentList '-c', '"./mvnw -q spring-boot:run -Dspring-boot.run.profiles=dev"' `
     -WorkingDirectory $api -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
 } else {
-  $server = Start-Process -FilePath cmd.exe -ArgumentList '/c', "`"$(Join-Path $api 'mvnw.cmd')`" -q spring-boot:run" `
+  $server = Start-Process -FilePath cmd.exe -ArgumentList '/c', "`"$(Join-Path $api 'mvnw.cmd')`" -q spring-boot:run -Dspring-boot.run.profiles=dev" `
     -WorkingDirectory $api -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
 }
 

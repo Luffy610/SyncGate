@@ -56,6 +56,10 @@ class ApiWorkerRepository implements WorkerRepository {
         'POST',
         'api/v1/workers',
         body: workerRequest(
+          id: uuidFor(
+            'worker:${worker.code.trim().toLowerCase()}:'
+            '${dateToJson(worker.dateOfBirth)}',
+          ),
           code: worker.code,
           name: worker.name,
           dateOfBirth: worker.dateOfBirth,

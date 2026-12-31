@@ -32,12 +32,13 @@ public class AuthController {
 
     public record DeviceRequest(@NotBlank @Size(max = 200) String deviceKey) {}
 
-    public record LoginRequest(@NotBlank String role, @Pattern(regexp = PIN, message = "PIN must be 6 digits") String pin) {}
+    public record LoginRequest(@NotBlank String role,
+            @NotBlank @Pattern(regexp = PIN, message = "PIN must be 6 digits") String pin) {}
 
-    public record OwnerRequest(@Pattern(regexp = PIN, message = "PIN must be 6 digits") String pin) {}
+    public record OwnerRequest(@NotBlank @Pattern(regexp = PIN, message = "PIN must be 6 digits") String pin) {}
 
     public record ResetRequest(@NotBlank @Size(max = 40) String recoveryCode,
-            @Pattern(regexp = PIN, message = "PIN must be 6 digits") String newPin) {}
+            @NotBlank @Pattern(regexp = PIN, message = "PIN must be 6 digits") String newPin) {}
 
     public record UserDto(String id, String name, String role) {}
 
@@ -106,7 +107,8 @@ public class AuthController {
     private TokenResponse answer(UserService.PinResult result, String recovery) {
         if (result instanceof UserService.PinResult.Ok ok) {
             JwtService.Issued issued = jwt.issue(ok.user().role(), ok.user().id().toString(), ok.user().name());
-            return new TokenResponse(issued.token(), issued.expiresAt(), dto(ok.user()), recovery);
+            return new TokenResponse(issued.token(), issued.expiresAt(), dto(ok.user()),
+                    ok.recoveryCode() != null ? ok.recoveryCode() : recovery);
         }
         if (result instanceof UserService.PinResult.Locked locked) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "LOCKED_OUT", "Too many wrong attempts",

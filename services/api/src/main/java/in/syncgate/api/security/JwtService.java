@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -38,6 +40,7 @@ import org.springframework.stereotype.Component;
 public class JwtService {
 
     public static final String ISSUER = "syncgate-api";
+    private static final long CACHE_REFRESH_MS = 30_000L;
 
     public record Issued(String token, Instant expiresAt) {}
 
@@ -45,8 +48,10 @@ public class JwtService {
     private final JwtDecoder decoder;
     private final SyncgateProperties props;
     private final AppClock clock;
-
     private final JdbcClient jdbc;
+    private final ConcurrentHashMap<String, Instant> revokedCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> userTokenVersion = new ConcurrentHashMap<>();
+    private final AtomicLong lastCacheRefreshMs = new AtomicLong(0);
 
     public JwtService(SyncgateProperties props, AppClock clock, JdbcClient jdbc) {
         this.jdbc = jdbc;
@@ -55,7 +60,7 @@ public class JwtService {
         SecretKey key = new SecretKeySpec(props.security().jwtSecret().getBytes(StandardCharsets.UTF_8), "HmacSHA256");
         this.encoder = new NimbusJwtEncoder(new ImmutableSecret<>(key));
         NimbusJwtDecoder nimbus = NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
-        OAuth2TokenValidator<Jwt> notRevoked = token -> isRevoked(token.getId())
+        OAuth2TokenValidator<Jwt> notRevoked = token -> isTokenRevoked(token)
                 ? OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "token was revoked", null))
                 : OAuth2TokenValidatorResult.success();
         nimbus.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
@@ -73,6 +78,7 @@ public class JwtService {
         // they are issued from it as well (the demo clock only drives marks).
         Instant now = Instant.now();
         Instant expires = now.plus(ttl);
+        long version = userTokenVersion.getOrDefault(subject, 0L);
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(ISSUER)
                 .id(UUID.randomUUID().toString())
@@ -81,6 +87,7 @@ public class JwtService {
                 .expiresAt(expires)
                 .claim("role", Wire.of(role))
                 .claim("name", name)
+                .claim("tv", version)
                 .build();
         String token = encoder.encode(
                 JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
@@ -92,14 +99,56 @@ public class JwtService {
         if (jti == null || expiresAt == null) {
             return;
         }
-        jdbc.sql("DELETE FROM revoked_tokens WHERE expires_at < :now").param("now", Db.ts(Instant.now())).update();
+        Instant now = Instant.now();
+        revokedCache.put(jti, expiresAt);
+        revokedCache.entrySet().removeIf(e -> e.getValue().isBefore(now));
+        jdbc.sql("DELETE FROM revoked_tokens WHERE expires_at < :now").param("now", Db.ts(now)).update();
         jdbc.sql("INSERT INTO revoked_tokens (jti, expires_at) SELECT :j, :e "
                         + "WHERE NOT EXISTS (SELECT 1 FROM revoked_tokens WHERE jti = :j)")
                 .param("j", jti).param("e", Db.ts(expiresAt)).update();
     }
 
+    /** Invalidates every existing token issued for a user (e.g. after PIN change/reset). */
+    public void revokeAllForUser(UUID userId) {
+        if (userId != null) {
+            userTokenVersion.merge(userId.toString(), 1L, Long::sum);
+        }
+    }
+
+    boolean isTokenRevoked(Jwt token) {
+        if (isRevoked(token.getId())) {
+            return true;
+        }
+        String subject = token.getSubject();
+        long currentVersion = subject == null ? 0L : userTokenVersion.getOrDefault(subject, 0L);
+        Long tokenVersion = token.getClaim("tv");
+        long actual = tokenVersion == null ? 0L : tokenVersion;
+        return actual < currentVersion;
+    }
+
     boolean isRevoked(String jti) {
-        return jti != null && jdbc.sql("SELECT COUNT(*) FROM revoked_tokens WHERE jti = :j").param("j", jti)
-                .query(Integer.class).single() > 0;
+        if (jti == null) {
+            return false;
+        }
+        refreshCacheIfStale();
+        Instant exp = revokedCache.get(jti);
+        return exp != null && exp.isAfter(Instant.now());
+    }
+
+    private void refreshCacheIfStale() {
+        long nowMs = System.currentTimeMillis();
+        long prev = lastCacheRefreshMs.get();
+        if (nowMs - prev < CACHE_REFRESH_MS || !lastCacheRefreshMs.compareAndSet(prev, nowMs)) {
+            return;
+        }
+        Instant now = Instant.now();
+        revokedCache.entrySet().removeIf(e -> e.getValue().isBefore(now));
+        jdbc.sql("SELECT jti, expires_at FROM revoked_tokens WHERE expires_at >= :now")
+                .param("now", Db.ts(now))
+                .query((rs, i) -> {
+                    revokedCache.put(rs.getString(1), Db.instant(rs, 2));
+                    return null;
+                })
+                .list();
     }
 }

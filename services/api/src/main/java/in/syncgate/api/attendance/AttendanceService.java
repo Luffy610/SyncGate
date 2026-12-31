@@ -26,6 +26,7 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -116,8 +117,15 @@ public class AttendanceService {
         if (existing.isPresent()) {
             return existing.get();
         }
-        WorkerService.Worker worker = workers.find(workerId).orElseThrow(() -> ApiException.notFound("Worker"));
+        WorkerService.Worker worker = workers.find(workerId)
+                .filter(WorkerService.Worker::active)
+                .orElseThrow(() -> ApiException.notFound("Worker"));
         Instant now = clock.now();
+        Optional<Event> last = lastEvent(workerId);
+        if (last.isPresent() && inCooldown(last.get().at(), now, settings.cooldownSeconds())) {
+            throw ApiException.conflict("ALREADY_MARKED", "Already marked a moment ago",
+                    Map.of("at", last.get().at().toString(), "direction", Wire.of(last.get().direction())));
+        }
         Instant dayStart = clock.today().atStartOfDay(clock.zone()).toInstant();
         int manualToday = jdbc.sql("""
                 SELECT COUNT(*) FROM attendance_events
@@ -127,7 +135,7 @@ public class AttendanceService {
         if (manualToday >= MANUAL_LIMIT_PER_DAY) {
             throw ApiException.conflict("MANUAL_LIMIT_REACHED", "Manual entry limit reached for today");
         }
-        Direction direction = nextDirection(lastEvent(workerId).orElse(null), now);
+        Direction direction = nextDirection(last.orElse(null), now);
         Event event = insert(link, eventId, worker, now, direction, MarkMethod.MANUAL, Wire.of(reason), actor,
                 null, null, null);
         exceptions.add(new ExceptionRecord(Uuid7.next(), ExceptionKind.MANUAL, now, workerId, false, event.id(),
@@ -213,31 +221,37 @@ public class AttendanceService {
                 .param("w", workerId).query((rs, i) -> map(rs).event()).optional();
     }
 
-    /** Re-computes the whole chain from genesis. */
+    /** Re-computes the whole chain from genesis in one repeatable-read snapshot. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Verification verify() {
-        String prev = chain.genesis(CHAIN);
-        if (prev == null) {
+        String genesis = chain.genesis(CHAIN);
+        if (genesis == null) {
             return new Verification(true, 0, null);
         }
-        var rows = jdbc.sql("SELECT " + COLUMNS + " FROM attendance_events ORDER BY seq")
-                .query((rs, i) -> map(rs)).list();
-        long expected = 1;
-        long checked = 0;
-        for (Row row : rows) {
-            Event e = row.event();
-            String hash = hash(prev, e.id(), e.workerId(), e.at(), e.direction(), e.method(), e.reason(),
-                    e.markedBy(), e.onTime(), row.score(), row.margin(), row.liveness());
-            if (row.seq() != expected || !prev.equals(row.prevHash()) || !hash.equals(row.hash())) {
-                return new Verification(false, checked, row.seq());
-            }
-            prev = hash;
-            expected++;
-            checked++;
-        }
-        if (!prev.equals(chain.head(CHAIN)) || chain.headSeq(CHAIN) != checked) {
-            return new Verification(false, checked, checked + 1);
-        }
-        return new Verification(true, checked, null);
+        String headHash = chain.head(CHAIN);
+        long headSeq = chain.headSeq(CHAIN);
+        return jdbc.sql("SELECT " + COLUMNS + " FROM attendance_events ORDER BY seq")
+                .query(rs -> {
+                    String prev = genesis;
+                    long expected = 1;
+                    long checked = 0;
+                    while (rs.next()) {
+                        Row row = map(rs);
+                        Event e = row.event();
+                        String hash = hash(prev, e.id(), e.workerId(), e.at(), e.direction(), e.method(), e.reason(),
+                                e.markedBy(), e.onTime(), row.score(), row.margin(), row.liveness());
+                        if (row.seq() != expected || !prev.equals(row.prevHash()) || !hash.equals(row.hash())) {
+                            return new Verification(false, checked, row.seq());
+                        }
+                        prev = hash;
+                        expected++;
+                        checked++;
+                    }
+                    if (!prev.equals(headHash) || headSeq != checked) {
+                        return new Verification(false, checked, checked + 1);
+                    }
+                    return new Verification(true, checked, null);
+                });
     }
 
     // ---- rules (mirror AttendanceRules in the Flutter sg_domain package) ----
@@ -248,7 +262,13 @@ public class AttendanceService {
     }
 
     Direction nextDirection(Event last, Instant now) {
-        if (last == null || !sameDay(last.at(), now)) {
+        if (last == null) {
+            return Direction.CHECK_IN;
+        }
+        Duration elapsed = Duration.between(last.at(), now);
+        boolean openPairingWindow = sameDay(last.at(), now)
+                || (!elapsed.isNegative() && elapsed.compareTo(ExceptionService.MAX_SHIFT_PAIRING) <= 0);
+        if (!openPairingWindow) {
             return Direction.CHECK_IN;
         }
         return last.direction() == Direction.CHECK_IN ? Direction.CHECK_OUT : Direction.CHECK_IN;

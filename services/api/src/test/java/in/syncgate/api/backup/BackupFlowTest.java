@@ -89,14 +89,21 @@ class BackupFlowTest extends ApiTest {
                 .andExpect(jsonPath("$.code").value("NOT_EMPTY"));
 
         wipeDatabase(); // a new phone: nothing there
-        restore(file, "wrong passphrase", null).andExpect(status().isUnprocessableEntity())
+        String setupDevice = deviceToken();
+        // Choosing a language before restore writes an audit row, which must not block restore.
+        String settingsJson = getJson("/api/v1/settings", setupDevice).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        putJson("/api/v1/settings", setupDevice, settingsJson.replace("\"language\":\"en\"", "\"language\":\"hi\""))
+                .andExpect(status().isNoContent());
+
+        restore(file, "wrong passphrase", setupDevice).andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("BAD_PASSPHRASE"));
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM workers").query(Integer.class).single());
 
-        restore(file, "correct horse battery", null).andExpect(status().isOk())
+        restore(file, "correct horse battery", setupDevice).andExpect(status().isOk())
                 .andExpect(jsonPath("$.restored").value(true));
 
-        // The old owner PIN works, history is intact, faces are gone.
+        // The old owner PIN works, history is intact, faces are gone, and backups keep working.
         String again = login("owner", "123456");
         getJson("/api/v1/workers", again).andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].name").value("रमेश कुमार"))
@@ -106,6 +113,7 @@ class BackupFlowTest extends ApiTest {
                 .andExpect(jsonPath("$.checked").value(2));
         getJson("/api/v1/audit/verify", again).andExpect(jsonPath("$.ok").value(true));
         getJson("/api/v1/audit", again).andExpect(jsonPath("$[0].action").value("backup.restored"));
+        postJson("/api/v1/backups", again, "{}").andExpect(status().isCreated());
 
         // New marks continue the same chain.
         clock.advance(Duration.ofDays(1));
@@ -121,7 +129,7 @@ class BackupFlowTest extends ApiTest {
         jdbc.sql("UPDATE attendance_events SET on_time = FALSE WHERE seq = 1").update(); // tamper
         byte[] file = takeBackup();
         wipeDatabase();
-        restore(file, "correct horse battery", null).andExpect(status().isUnprocessableEntity())
+        restore(file, "correct horse battery", deviceToken()).andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("BACKUP_TAMPERED"));
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM workers").query(Integer.class).single(), "rolled back");
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM users").query(Integer.class).single());
@@ -131,12 +139,13 @@ class BackupFlowTest extends ApiTest {
     void damagedAndForeignFilesAreRefusedCleanly() throws Exception {
         byte[] file = takeBackup();
         wipeDatabase();
+        String setupDevice = deviceToken();
         byte[] damaged = file.clone();
         damaged[damaged.length - 3] ^= 0x10;
-        restore(damaged, "correct horse battery", null).andExpect(status().isUnprocessableEntity());
-        restore("not a backup at all, just text of some length....".getBytes(), "whatever1", null)
+        restore(damaged, "correct horse battery", setupDevice).andExpect(status().isUnprocessableEntity());
+        restore("not a backup at all, just text of some length....".getBytes(), "whatever1", setupDevice)
                 .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("BACKUP_CORRUPT"));
-        restore(new byte[0], "whatever1", null).andExpect(status().isUnprocessableEntity());
+        restore(new byte[0], "whatever1", setupDevice).andExpect(status().isUnprocessableEntity());
         // The install is still pristine and usable afterwards.
         getJson("/api/v1/setup/status", null).andExpect(jsonPath("$.hasOwner").value(false));
     }

@@ -6,11 +6,11 @@ import org.springframework.stereotype.Component;
 /**
  * Mock verdicts for development and tests. It only checks the numbers are in
  * range and flags a thin margin; it does NOT judge whether a face matches.
- * Not for production use: {@code StartupGuard} cannot know, so the real
- * implementation must replace this bean (mode {@code real}).
+ * Not for production use: {@code StartupGuard} refuses non-local profiles
+ * unless {@code syncgate.recognition.mode=real}.
  */
 @Component
-@ConditionalOnProperty(name = "syncgate.recognition.mode", havingValue = "mock", matchIfMissing = true)
+@ConditionalOnProperty(name = "syncgate.recognition.mode", havingValue = "mock")
 public class MockFaceRecognition implements FaceRecognitionPort {
 
     /** ADR-0009 starting margin. */
