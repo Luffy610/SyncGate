@@ -28,6 +28,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -68,6 +69,9 @@ public class BackupService {
     /** Insert order respects foreign keys. Backups and keys are deliberately not included. */
     static final List<String> TABLES = List.of("app_settings", "users", "departments", "shifts", "workers", "tally_mappings", "consents",
             "attendance_events", "exceptions", "audit_log", "licence", "exports", "chain_heads");
+
+    /** Tables added in later versions that may be absent from older backups. */
+    static final Set<String> OPTIONAL_TABLES = Set.of("tally_mappings");
 
     public record BackupInfo(Instant lastBackupAt, String destination) {}
 
@@ -290,11 +294,15 @@ public class BackupService {
         }
         for (String table : TABLES) {
             boolean present = tables.containsKey(table) || counts.containsKey(table);
-            if (!present) {
+            if (!present && OPTIONAL_TABLES.contains(table)) {
                 // Table was added in a newer version; older backups have no rows for it.
                 continue;
             }
-            List<Map<String, Object>> rows = (List<Map<String, Object>>) tables.getOrDefault(table, List.of());
+            Object rawRows = tables.get(table);
+            if (!(rawRows instanceof List<?>)) {
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "BACKUP_CORRUPT", "The backup is incomplete");
+            }
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) rawRows;
             if (!Integer.valueOf(rows.size()).equals(counts.get(table))) {
                 throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "BACKUP_CORRUPT", "The backup is incomplete");
             }
