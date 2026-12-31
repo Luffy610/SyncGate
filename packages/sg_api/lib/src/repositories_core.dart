@@ -55,6 +55,7 @@ class ApiUserRepository implements UserRepository {
       'POST',
       'api/v1/auth/owner',
       body: {'pin': pin},
+      deviceTokenOnly: true,
     );
     final map = (json! as Map).cast<String, Object?>();
     _api.tokens.admin = map['token']! as String;
@@ -70,6 +71,7 @@ class ApiUserRepository implements UserRepository {
         'POST',
         'api/v1/auth/login',
         body: {'role': role.name, 'pin': pin},
+        deviceTokenOnly: true,
       );
       final map = (json! as Map).cast<String, Object?>();
       _api.tokens.admin = map['token']! as String;
@@ -89,6 +91,7 @@ class ApiUserRepository implements UserRepository {
         'POST',
         'api/v1/auth/reset-owner-pin',
         body: {'recoveryCode': recoveryCode, 'newPin': newPin},
+        deviceTokenOnly: true,
       );
       _api.tokens.admin = (json! as Map)['token']! as String;
       return const Result.ok(null);

@@ -121,6 +121,7 @@ class ApiClient {
     Object? body,
     Map<String, String?>? query,
     bool authenticated = true,
+    bool deviceTokenOnly = false,
   }) async {
     final response = await _request(
       method,
@@ -128,6 +129,7 @@ class ApiClient {
       body: body,
       query: query,
       authenticated: authenticated,
+      deviceTokenOnly: deviceTokenOnly,
     );
     return response.body.isEmpty
         ? null
@@ -146,6 +148,7 @@ class ApiClient {
     required List<int> file,
     required String fileName,
     required Map<String, String> fields,
+    bool retried = false,
   }) async {
     final token = await _token();
     final request = http.MultipartRequest('POST', _uri(path, null))
@@ -156,7 +159,28 @@ class ApiClient {
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     try {
       final streamed = await _http.send(request).timeout(timeout * 4);
-      return _check(await http.Response.fromStream(streamed));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode == 401 && token != null) {
+        if (token == tokens.admin) {
+          tokens.admin = null;
+          throw const ApiError(
+            status: 401,
+            code: 'SESSION_ENDED',
+            message: 'Your session ended. Please enter your PIN again.',
+          );
+        }
+        if (!retried && token == tokens.device) {
+          tokens.device = null;
+          return sendMultipart(
+            path,
+            file: file,
+            fileName: fileName,
+            fields: fields,
+            retried: true,
+          );
+        }
+      }
+      return _check(response);
     } on ApiError {
       rethrow;
     } on Exception catch (e) {
@@ -170,9 +194,12 @@ class ApiClient {
     Object? body,
     Map<String, String?>? query,
     bool authenticated = true,
+    bool deviceTokenOnly = false,
     bool retried = false,
   }) async {
-    final token = authenticated ? await _token() : null;
+    final token = authenticated
+        ? await _token(deviceOnly: deviceTokenOnly)
+        : null;
     final request = http.Request(method, _uri(path, query))
       ..headers['Accept'] = 'application/json';
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
@@ -185,7 +212,7 @@ class ApiClient {
       final streamed = await _http.send(request).timeout(timeout);
       final response = await http.Response.fromStream(streamed);
       if (response.statusCode == 401 && authenticated && token != null) {
-        if (token == tokens.admin) {
+        if (!deviceTokenOnly && token == tokens.admin) {
           // Admin session expired or was revoked: drop it so gate traffic
           // falls back to the device token and the UI can prompt for PIN.
           tokens.admin = null;
@@ -203,6 +230,7 @@ class ApiClient {
             path,
             body: body,
             query: query,
+            deviceTokenOnly: deviceTokenOnly,
             retried: true,
           );
         }
@@ -215,10 +243,11 @@ class ApiClient {
     }
   }
 
-  /// Admin token if unlocked; otherwise the device token (required during
-  /// first-run setup as well so anonymous callers cannot claim the server).
-  Future<String?> _token() async {
-    if (tokens.admin != null) return tokens.admin;
+  /// Admin token if unlocked (unless [deviceOnly] is true); otherwise the
+  /// device token (required during first-run setup as well so anonymous
+  /// callers cannot claim the server).
+  Future<String?> _token({bool deviceOnly = false}) async {
+    if (!deviceOnly && tokens.admin != null) return tokens.admin;
     return tokens.device ??= await _deviceLogin();
   }
 

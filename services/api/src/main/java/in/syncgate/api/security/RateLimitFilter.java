@@ -73,10 +73,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (trustProxy) {
             String forwarded = request.getHeader("X-Forwarded-For");
             if (forwarded != null && !forwarded.isBlank()) {
-                int comma = forwarded.indexOf(',');
-                String first = (comma >= 0 ? forwarded.substring(0, comma) : forwarded).strip();
-                if (!first.isEmpty()) {
-                    return first;
+                // Take the rightmost hop appended by the trusted reverse proxy so clients
+                // cannot spoof arbitrary leading addresses to bypass rate limiting.
+                int comma = forwarded.lastIndexOf(',');
+                String last = (comma >= 0 ? forwarded.substring(comma + 1) : forwarded).strip();
+                if (!last.isEmpty()) {
+                    return last;
                 }
             }
         }
@@ -85,7 +87,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private void maybePrune(long now, long cutoff) {
         long prev = lastPrune.get();
-        if (hits.size() <= PRUNE_THRESHOLD && now - prev < WINDOW.toMillis()) {
+        boolean overdue = now - prev >= WINDOW.toMillis();
+        boolean pressure = hits.size() > PRUNE_THRESHOLD && now - prev >= 1_000L;
+        if (!overdue && !pressure) {
             return;
         }
         if (!lastPrune.compareAndSet(prev, now)) {
