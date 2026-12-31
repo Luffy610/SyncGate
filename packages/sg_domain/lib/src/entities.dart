@@ -482,10 +482,11 @@ enum ExportFormat { excel, csv, tally }
 
 @immutable
 class ExportResult {
-  const new({required this.path, required this.rows});
+  const new({required this.path, required this.rows, this.unmapped = 0});
 
   final String path;
   final int rows;
+  final int unmapped;
 }
 
 @immutable

@@ -97,6 +97,7 @@ class ApiExportService implements ExportService {
         ExportResult(
           path: path,
           rows: int.tryParse(response.headers['x-row-count'] ?? '') ?? 0,
+          unmapped: int.tryParse(response.headers['x-unmapped'] ?? '') ?? 0,
         ),
       );
     } on ApiError catch (e) {

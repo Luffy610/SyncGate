@@ -271,9 +271,17 @@ public class BackupService {
         }
         int total = 0;
         Map<String, Object> counts = (Map<String, Object>) manifest.get("counts");
+        if (counts == null) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "BACKUP_CORRUPT", "The backup is incomplete");
+        }
         for (String table : TABLES) {
+            boolean present = tables.containsKey(table) || counts.containsKey(table);
+            if (!present) {
+                // Table was added in a newer version; older backups have no rows for it.
+                continue;
+            }
             List<Map<String, Object>> rows = (List<Map<String, Object>>) tables.getOrDefault(table, List.of());
-            if (counts == null || !Integer.valueOf(rows.size()).equals(counts.get(table))) {
+            if (!Integer.valueOf(rows.size()).equals(counts.get(table))) {
                 throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "BACKUP_CORRUPT", "The backup is incomplete");
             }
             insertRows(table, rows);
