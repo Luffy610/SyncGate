@@ -21,10 +21,16 @@ class AuthFlowTest extends ApiTest {
         mvc.perform(get("/api/v1/setup/status")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.hasOwner").value(false));
 
-        // Anonymous callers get only the narrow setup powers while no owner exists.
-        mvc.perform(get("/api/v1/audit")).andExpect(status().isForbidden());
-
+        // Anonymous callers cannot use the setup window or claim the owner account.
+        mvc.perform(get("/api/v1/audit")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/v1/auth/owner").contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isUnauthorized());
+
+        String device = deviceToken();
+        // Device callers get only the narrow setup powers while no owner exists.
+        getJson("/api/v1/audit", device).andExpect(status().isForbidden());
+
+        postJson("/api/v1/auth/owner", device, "{\"pin\":\"123456\"}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.recoveryCode").value(org.hamcrest.Matchers.matchesPattern(
                         "[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}")))
@@ -33,45 +39,53 @@ class AuthFlowTest extends ApiTest {
         mvc.perform(get("/api/v1/setup/status")).andExpect(jsonPath("$.hasOwner").value(true));
         // The window is shut: an anonymous request is now simply unauthenticated.
         mvc.perform(get("/api/v1/workers")).andExpect(status().isUnauthorized());
-        // And the owner cannot be created twice.
-        mvc.perform(post("/api/v1/auth/owner").contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"654321\"}"))
+        // And the owner cannot be created twice even with a device token.
+        postJson("/api/v1/auth/owner", device, "{\"pin\":\"654321\"}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SETUP_DONE"));
     }
 
     @Test
     void pinMustBeSixDigits() throws Exception {
+        String device = deviceToken();
         for (String bad : new String[] {"12345", "1234567", "abcdef", "12 456", ""}) {
-            mvc.perform(post("/api/v1/auth/owner").contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"pin\":\"" + bad + "\"}"))
+            postJson("/api/v1/auth/owner", device, "{\"pin\":\"" + bad + "\"}")
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION"));
         }
+        // Missing/null PIN must also fail validation.
+        postJson("/api/v1/auth/owner", device, "{}")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION"));
+        postJson("/api/v1/auth/owner", device, "{\"pin\":null}")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION"));
     }
 
     @Test
     void loginWrongPinCountsDownThenLocksOutWithBackoff() throws Exception {
         createOwner("123456");
+        String device = deviceToken();
+        // Anonymous callers cannot trigger owner PIN lockout.
+        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"owner\",\"pin\":\"000111\"}"))
+                .andExpect(status().isUnauthorized());
         String wrong = "{\"role\":\"owner\",\"pin\":\"000111\"}";
         for (int left = 4; left >= 1; left--) {
             int expected = left;
-            mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).content(wrong))
+            postJson("/api/v1/auth/login", device, wrong)
                     .andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.code").value("WRONG_PIN"))
                     .andExpect(jsonPath("$.details.attemptsLeft").value(expected));
         }
         // 5th wrong attempt locks for 30 s.
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).content(wrong))
+        postJson("/api/v1/auth/login", device, wrong)
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.details.lockedForSeconds").value(30));
         // Even the right PIN is refused while locked.
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"owner\",\"pin\":\"123456\"}"))
+        postJson("/api/v1/auth/login", device, "{\"role\":\"owner\",\"pin\":\"123456\"}")
                 .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("LOCKED_OUT"));
         // After the lock expires the right PIN works and clears the counter.
         clock.advance(Duration.ofSeconds(31));
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"owner\",\"pin\":\"123456\"}"))
+        postJson("/api/v1/auth/login", device, "{\"role\":\"owner\",\"pin\":\"123456\"}")
                 .andExpect(status().isOk());
         // 6th failure after a clean slate starts counting from zero again.
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).content(wrong))
+        postJson("/api/v1/auth/login", device, wrong)
                 .andExpect(jsonPath("$.details.attemptsLeft").value(4));
     }
 
@@ -87,8 +101,8 @@ class AuthFlowTest extends ApiTest {
     @Test
     void adminAndGateOperatorHaveNoPinUntilTheOwnerSetsOne() throws Exception {
         String owner = createOwner("123456");
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"admin\",\"pin\":\"234567\"}"))
+        String device = deviceToken();
+        postJson("/api/v1/auth/login", device, "{\"role\":\"admin\",\"pin\":\"234567\"}")
                 .andExpect(status().isUnauthorized());
 
         String users = getJson("/api/v1/users", owner).andExpect(jsonPath("$", hasSize(3)))
@@ -96,26 +110,49 @@ class AuthFlowTest extends ApiTest {
         String adminId = com.jayway.jsonpath.JsonPath.<java.util.List<String>>read(users,
                 "$[?(@.role=='admin')].id").get(0);
         putJson("/api/v1/users/" + adminId + "/pin", owner, "{\"pin\":\"234567\"}").andExpect(status().isNoContent());
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"admin\",\"pin\":\"234567\"}"))
+        postJson("/api/v1/auth/login", device, "{\"role\":\"admin\",\"pin\":\"234567\"}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value("admin"));
     }
 
     @Test
-    void recoveryCodeResetsTheOwnerPin() throws Exception {
-        String body = mvc.perform(post("/api/v1/auth/owner").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"pin\":\"123456\"}")).andReturn().getResponse().getContentAsString();
+    void recoveryCodeResetsTheOwnerPinAndRotates() throws Exception {
+        String device = deviceToken();
+        String body = postJson("/api/v1/auth/owner", device, "{\"pin\":\"123456\"}")
+                .andReturn().getResponse().getContentAsString();
         String code = com.jayway.jsonpath.JsonPath.read(body, "$.recoveryCode");
 
-        mvc.perform(post("/api/v1/auth/reset-owner-pin").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"recoveryCode\":\"AAAA-AAAA-AAAA\",\"newPin\":\"999999\"}"))
+        postJson("/api/v1/auth/reset-owner-pin", device,
+                "{\"recoveryCode\":\"AAAA-AAAA-AAAA\",\"newPin\":\"999999\"}")
                 .andExpect(status().isUnauthorized());
-        mvc.perform(post("/api/v1/auth/reset-owner-pin").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"recoveryCode\":\"" + code.toLowerCase() + "\",\"newPin\":\"999999\"}"))
+        String resetBody = postJson("/api/v1/auth/reset-owner-pin", device,
+                "{\"recoveryCode\":\"" + code.toLowerCase() + "\",\"newPin\":\"999999\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.recoveryCode").value(org.hamcrest.Matchers.matchesPattern(
+                        "[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}")))
+                .andReturn().getResponse().getContentAsString();
+        String rotated = com.jayway.jsonpath.JsonPath.read(resetBody, "$.recoveryCode");
+        // Old recovery code is no longer valid.
+        postJson("/api/v1/auth/reset-owner-pin", device,
+                "{\"recoveryCode\":\"" + code + "\",\"newPin\":\"888888\"}")
+                .andExpect(status().isUnauthorized());
+        // New recovery code works.
+        postJson("/api/v1/auth/reset-owner-pin", device,
+                "{\"recoveryCode\":\"" + rotated + "\",\"newPin\":\"777777\"}")
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"owner\",\"pin\":\"999999\"}"))
+        postJson("/api/v1/auth/login", device, "{\"role\":\"owner\",\"pin\":\"777777\"}")
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void clientAuditUsesCallerLabelAndPrefixesAction() throws Exception {
+        String owner = createOwner("123456");
+        String device = deviceToken();
+        postJson("/api/v1/audit", device,
+                "{\"actor\":\"Owner\",\"action\":\"owner.pin_reset\",\"detail\":\"forged\"}")
+                .andExpect(status().isNoContent());
+        getJson("/api/v1/audit", owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].actor").value("Gate device"))
+                .andExpect(jsonPath("$[0].action").value("app.owner.pin_reset"));
     }
 
     @Test
