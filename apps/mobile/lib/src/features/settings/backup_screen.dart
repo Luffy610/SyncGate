@@ -294,7 +294,11 @@ class _PassphraseScreenState extends ConsumerState<PassphraseScreen> {
     final stored = await ref
         .read(backupServiceProvider)
         .setPassphrase(_suggestion);
-    if (stored.isErr || !mounted) return;
+    if (!mounted) return;
+    if (stored.isErr) {
+      showSgToast(context, AppLocalizations.of(context).common_error);
+      return;
+    }
     await _saveSettings(ref, (s) => s.copyWith(backupPassphraseSet: true));
     if (!mounted) return;
     await runBackup(context, ref);

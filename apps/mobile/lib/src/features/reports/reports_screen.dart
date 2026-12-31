@@ -630,7 +630,11 @@ class ExportSection extends ConsumerWidget {
                 ),
               );
           if (context.mounted) {
-            showSgToast(context, l10n.reports_export_shared(value.path));
+            final base = l10n.reports_export_shared(value.path);
+            final message = value.unmapped > 0
+                ? '$base (${value.unmapped} unmapped)'
+                : base;
+            showSgToast(context, message);
           }
         case Err():
           showSgToast(context, l10n.common_error);

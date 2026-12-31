@@ -111,14 +111,16 @@ public abstract class ApiTest {
                 .content("{\"deviceKey\":\"" + DEVICE_KEY + "\"}"));
     }
 
-    /** Creates the owner (first run) and returns the owner's token. */
+    /** Creates the owner (first run) using a device token and returns the owner's token. */
     protected String createOwner(String pin) throws Exception {
-        return token(post("/api/v1/auth/owner").contentType(MediaType.APPLICATION_JSON)
+        String device = deviceToken();
+        return token(auth(post("/api/v1/auth/owner"), device).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"pin\":\"" + pin + "\"}"));
     }
 
     protected String login(String role, String pin) throws Exception {
-        return token(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+        String device = deviceToken();
+        return token(auth(post("/api/v1/auth/login"), device).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"role\":\"" + role + "\",\"pin\":\"" + pin + "\"}"));
     }
 
