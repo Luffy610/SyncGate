@@ -161,7 +161,7 @@ class FakeBackupService implements BackupService {
     required List<int> file,
     required String passphrase,
   }) async => passphrase == 'wrong'
-      ? const Result.err(Unexpected('Wrong passphrase, or the file is damaged'))
+      ? const Result.err(BadPassphrase())
       : Result.ok(file.length);
 }
 

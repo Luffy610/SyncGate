@@ -146,7 +146,7 @@ public class JwtService {
         jdbc.sql("SELECT jti, expires_at FROM revoked_tokens WHERE expires_at >= :now")
                 .param("now", Db.ts(now))
                 .query((rs, i) -> {
-                    revokedCache.put(rs.getString(1), Db.instant(rs, 2));
+                    revokedCache.put(rs.getString("jti"), Db.instant(rs, "expires_at"));
                     return null;
                 })
                 .list();

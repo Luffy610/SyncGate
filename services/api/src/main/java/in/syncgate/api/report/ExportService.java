@@ -221,7 +221,7 @@ public class ExportService {
             Sheet review = book.createSheet("Exceptions");
             writeRow(review.createRow(0), List.of("Kind", "Date", "Worker ID", "Actor"), head, null);
             var codeById = rows.stream().collect(java.util.stream.Collectors.toMap(
-                    r -> r.worker().id(), r -> r.worker().code(), (a, b) -> a));
+                    musterRow -> musterRow.worker().id(), musterRow -> musterRow.worker().code(), (a, b) -> a));
             int e = 1;
             for (var ex : exceptions.all()) {
                 if (ex.resolved()) {
