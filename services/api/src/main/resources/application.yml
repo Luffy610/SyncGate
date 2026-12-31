@@ -1,8 +1,6 @@
 spring:
   application:
     name: syncgate-api
-  profiles:
-    default: dev
   flyway:
     locations: classpath:db/migration/common,classpath:db/migration/{vendor}
   servlet:
