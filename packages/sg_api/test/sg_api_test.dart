@@ -10,7 +10,7 @@ import 'package:test/test.dart';
 /// A tiny stand-in server: routes `METHOD path` to a handler and records every
 /// request so tests can check what the app really sent.
 class FakeServer {
-  FakeServer() {
+  new() {
     json('POST /api/v1/auth/device', {'token': 'DEVICE'});
   }
 
