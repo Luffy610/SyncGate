@@ -77,3 +77,40 @@ final class Unexpected extends Failure {
 final class InvalidCorrection extends Failure {
   const new();
 }
+
+/// The admin JWT expired or was revoked on the server.
+final class SessionEnded extends Failure {
+  const new();
+}
+
+/// The backup passphrase did not decrypt the archive.
+final class BadPassphrase extends Failure {
+  const new();
+}
+
+/// The backup archive is damaged or incomplete.
+final class BackupCorrupt extends Failure {
+  const new();
+}
+
+/// The hash chains or manifest in a backup archive do not verify.
+final class BackupTampered extends Failure {
+  const new();
+}
+
+/// Restore was attempted on an install that already has data.
+final class InstallNotEmpty extends Failure {
+  const new();
+}
+
+/// Thrown by a repository when the back end refuses an action for a reason
+/// the app understands (cooldown, manual limit, ...). Use cases catch it and
+/// turn it back into a [Failure] result.
+class FailureException implements Exception {
+  const new(this.failure);
+
+  final Failure failure;
+
+  @override
+  String toString() => 'FailureException($failure)';
+}
